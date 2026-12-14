@@ -627,24 +627,42 @@ export class AZRenderer {
     const isPortrait = this.viewH > this.viewW;
     const isCompactLandscape = isMobile && !isPortrait && this.viewH <= 540;
 
-    const topPad = isCompactLandscape ? 38 : 48;
-    const hudHeight = isCompactLandscape
-      ? 56
-      : isMobile
-        ? (isPortrait ? Math.max(150, Math.round(this.viewH * 0.22)) : 84)
-        : 112;
-    const leftPad = isCompactLandscape ? 24 : (isMobile ? 12 : 28);
-    const rightPad = isCompactLandscape ? 106 : (isMobile ? 12 : 28);
+    // Read safe-area insets for iPhone notch / Dynamic Island in landscape
+    const rootStyle = getComputedStyle(document.documentElement);
+    const safeLeft = parseFloat(rootStyle.getPropertyValue('--sal')) || 0;
+    const safeRight = parseFloat(rootStyle.getPropertyValue('--sar')) || 0;
+    const safeTop = parseFloat(rootStyle.getPropertyValue('--sat')) || 0;
+    const safeBottom = parseFloat(rootStyle.getPropertyValue('--sab')) || 0;
+
+    let topPad, bottomPad, leftPad, rightPad;
+    if (isCompactLandscape) {
+      // Full vertical height for the maze! Move HUD into left sidebar and Fire/Room controls into right sidebar
+      topPad = Math.max(8, safeTop + 4);
+      bottomPad = Math.max(8, safeBottom + 4);
+      leftPad = Math.round(safeLeft + 108);
+      rightPad = Math.round(safeRight + 98);
+    } else if (isMobile && isPortrait) {
+      // Maximize width edge-to-edge in portrait, keep clean space for HUD + thumb zone below
+      topPad = Math.max(44, safeTop + 40);
+      bottomPad = Math.max(150, Math.round(this.viewH * 0.21)) + safeBottom;
+      leftPad = Math.max(6, safeLeft + 4);
+      rightPad = Math.max(6, safeRight + 4);
+    } else {
+      topPad = 48;
+      bottomPad = isMobile ? 84 : 112;
+      leftPad = 24;
+      rightPad = 24;
+    }
+
     const availW = Math.max(120, this.viewW - leftPad - rightPad);
-    const availH = Math.max(100, this.viewH - topPad - hudHeight - 8);
+    const availH = Math.max(100, this.viewH - topPad - bottomPad);
 
     const scale = Math.min(availW / maze.width, availH / maze.height);
     const drawW = maze.width * scale;
     const drawH = maze.height * scale;
     const offsetX = Math.round(leftPad + (availW - drawW) * 0.5);
-    // In mobile portrait, place maze higher so bottom area stays open for thumb steering + fire button
     const offsetY = isMobile && isPortrait
-      ? Math.round(topPad + Math.min(24, (availH - drawH) * 0.22))
+      ? Math.round(topPad + Math.min(20, (availH - drawH) * 0.2))
       : Math.round(topPad + (availH - drawH) * 0.5);
 
     this.mazeRect = { x: offsetX, y: offsetY, w: drawW, h: drawH, scale };
@@ -770,16 +788,18 @@ export class AZRenderer {
 
     ctx.restore(); // end maze world space
 
-    // === BOTTOM HUD (Side-view stylized AZ tanks + scores) ===
-    const hudY = isCompactLandscape
-      ? Math.min(this.viewH - 26, offsetY + drawH + 26)
-      : Math.min(this.viewH - 42, offsetY + drawH + (isMobile && isPortrait ? 38 : 48));
-    this._drawBottomHud(ctx, snapshot, hudY, {
-      ...opts,
-      isCompactLandscape,
-      hudAreaLeft: leftPad,
-      hudAreaWidth: availW,
-    });
+    // === HUD (Left vertical sidebar in mobile landscape; classic bottom bar otherwise) ===
+    if (isCompactLandscape) {
+      this._drawLeftSidebarHud(ctx, snapshot, safeLeft + 6, leftPad - safeLeft - 12, opts);
+    } else {
+      const hudY = Math.min(this.viewH - 42, offsetY + drawH + (isMobile && isPortrait ? 38 : 48));
+      this._drawBottomHud(ctx, snapshot, hudY, {
+        ...opts,
+        isCompactLandscape: false,
+        hudAreaLeft: leftPad,
+        hudAreaWidth: availW,
+      });
+    }
 
     // === LOCAL 3P MOUSE CROSSHAIR (+ and trailing o) ===
     if (opts.mouseCrosshair && opts.mouseCrosshair.visible) {
@@ -1129,6 +1149,75 @@ export class AZRenderer {
     ctx.stroke();
 
     ctx.restore();
+  }
+
+  /**
+   * Compact left-sidebar HUD for phone landscape — moves tank scores into the left margin
+   * so the maze can expand to nearly 100% of the vertical screen height!
+   */
+  _drawLeftSidebarHud(ctx, snapshot, areaLeft, areaWidth, opts) {
+    const players = snapshot.players || [];
+    if (players.length === 0) return;
+
+    const tankMap = new Map((snapshot.tanks || []).map((t) => [t.id, t]));
+    const count = players.length;
+    const topStart = 46; // below the top-left "← Меню" button
+    const bottomEnd = this.viewH - 42; // above the bottom-left mute icon
+    const usableH = Math.max(80, bottomEnd - topStart);
+    const slotH = Math.min(72, usableH / count);
+    const totalH = slotH * count;
+    const startY = topStart + (usableH - totalH) * 0.5;
+
+    const cx = areaLeft + areaWidth * 0.5;
+    const hudScale = count <= 2 ? 0.58 : 0.48;
+
+    players.forEach((p, idx) => {
+      const tank = tankMap.get(p.id);
+      const weapon = tank ? tank.hudWeapon : 'normal';
+      const pc = PLAYER_COLORS[p.colorIdx % PLAYER_COLORS.length];
+      const cy = startY + slotH * (idx + 0.5);
+
+      ctx.save();
+      ctx.translate(cx, cy);
+
+      // Side-view tank + score side-by-side inside the left sidebar
+      ctx.save();
+      ctx.scale(hudScale, hudScale);
+      this._drawSideViewTank(ctx, -26, -6, pc, weapon, false);
+
+      ctx.fillStyle = '#111111';
+      ctx.font = '900 34px "Segoe UI", Arial, sans-serif';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(String(p.score), 28, -2);
+
+      // Score sparks
+      for (const group of this.hudSparks) {
+        if (group.playerId !== p.id) continue;
+        for (const sp of group.particles) {
+          ctx.save();
+          ctx.globalAlpha = Math.max(0, sp.ttl / sp.maxTtl);
+          ctx.fillStyle = sp.color;
+          ctx.beginPath();
+          ctx.arc(40 + sp.ox, -2 + sp.oy, sp.r, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        }
+      }
+      ctx.restore();
+
+      // Compact player name underneath
+      if (opts.showNames) {
+        const isMe = opts.localPlayerId && p.id === opts.localPlayerId;
+        const label = isMe ? `${p.name} (Вы)` : p.name;
+        ctx.fillStyle = isMe ? pc.dark : '#666666';
+        ctx.font = `${isMe ? '800' : '600'} 10px "Segoe UI", Arial, sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.fillText(label.slice(0, 14), 0, count <= 2 ? 18 : 14);
+      }
+
+      ctx.restore();
+    });
   }
 
   /**
