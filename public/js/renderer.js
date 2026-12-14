@@ -34,16 +34,32 @@ export class AZRenderer {
     // Static decorative circular maze lines for title backdrop
     this.titleMazeSeed = this._buildTitleMazeDecor();
 
-    // High-resolution transparent PNG tank sprites (top-down, hull-only for special weapons, HUD side-view, hero)
+    // Customizable visual style (strictly defaults to classic AZ v2.1)
+    this.skin = {
+      tanks: 'classic',    // 'classic' | 'hd'
+      powerups: 'classic', // 'classic' | 'hd'
+    };
+
+    // High-resolution transparent PNG tank sprites (loaded on demand or ready for HD customization)
     this.tankMeta = {
       pivotNormX: 0.4446,
       pivotNormY: 0.5,
       hullLenFraction: 0.8787,
       hullWidFraction: 0.9822,
     };
-    this.sprites = this._loadTankSprites();
+    this.sprites = null;
 
     this.resize();
+  }
+
+  setSkin(skin) {
+    this.skin = {
+      tanks: skin?.tanks === 'hd' ? 'hd' : 'classic',
+      powerups: skin?.powerups === 'hd' ? 'hd' : 'classic',
+    };
+    if (this.skin.tanks === 'hd' && !this.sprites) {
+      this.sprites = this._loadTankSprites();
+    }
   }
 
   _loadTankSprites() {
@@ -139,7 +155,9 @@ export class AZRenderer {
           break;
         case 'powerup_pickup':
           sound?.playPowerupPickup();
-          this._spawnPickupLabel(ev.x, ev.y, ev.powerupType);
+          if (this.skin.powerups === 'hd') {
+            this._spawnPickupLabel(ev.x, ev.y, ev.powerupType);
+          }
           break;
         case 'missile_smoke': {
           const pc = PLAYER_COLORS[ev.colorIdx % PLAYER_COLORS.length];
@@ -427,8 +445,8 @@ export class AZRenderer {
     ctx.closePath();
     ctx.fill();
 
-    // Iconic AZ v2.1 Hero Tank PNG illustration
-    if (this._isReady(this.sprites.hero)) {
+    // Title Hero Tank (Classic AZ vector by default, or HD PNG when customized)
+    if (this.skin.tanks === 'hd' && this.sprites && this._isReady(this.sprites.hero)) {
       const img = this.sprites.hero;
       const targetW = 350;
       const targetH = targetW * (img.naturalHeight / img.naturalWidth);
@@ -438,12 +456,97 @@ export class AZRenderer {
       ctx.drawImage(img, -targetW * 0.49, -targetH * 0.62, targetW, targetH);
       ctx.restore();
     } else {
-      // Lightweight fallback while PNG decodes
-      ctx.fillStyle = '#555555';
-      ctx.fillRect(-100, -30, 200, 70);
+      this._drawClassicHeroTank(ctx);
     }
 
     ctx.restore();
+    ctx.restore();
+  }
+
+  _drawClassicHeroTank(ctx) {
+    ctx.save();
+    ctx.translate(-10, 10);
+    ctx.fillStyle = '#111111';
+    ctx.strokeStyle = '#111111';
+    ctx.lineWidth = 4;
+    ctx.lineJoin = 'round';
+
+    // Track silhouette
+    ctx.beginPath();
+    ctx.moveTo(-145, 74);
+    ctx.lineTo(-162, 42);
+    ctx.lineTo(-140, 14);
+    ctx.lineTo(128, 10);
+    ctx.lineTo(154, 34);
+    ctx.lineTo(138, 74);
+    ctx.closePath();
+    ctx.fill();
+
+    // Road wheels
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 4;
+    for (let i = 0; i < 5; i++) {
+      const wx = -112 + i * 54;
+      ctx.beginPath();
+      ctx.ellipse(wx, 50, 17, 15, -0.1, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.fillStyle = '#555555';
+      ctx.fill();
+    }
+
+    // Upper armored hull
+    const hullGrad = ctx.createLinearGradient(0, -18, 0, 38);
+    hullGrad.addColorStop(0, '#f0f0f0');
+    hullGrad.addColorStop(0.55, '#999999');
+    hullGrad.addColorStop(1, '#333333');
+    ctx.fillStyle = hullGrad;
+    ctx.strokeStyle = '#111111';
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.moveTo(-148, 22);
+    ctx.lineTo(-105, -14);
+    ctx.lineTo(112, -16);
+    ctx.lineTo(160, 16);
+    ctx.lineTo(138, 34);
+    ctx.lineTo(-132, 34);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Turret dome
+    const turretGrad = ctx.createLinearGradient(-40, -90, 60, -10);
+    turretGrad.addColorStop(0, '#ffffff');
+    turretGrad.addColorStop(0.45, '#b8b8b8');
+    turretGrad.addColorStop(1, '#3d3d3d');
+    ctx.fillStyle = turretGrad;
+    ctx.beginPath();
+    ctx.moveTo(-88, -10);
+    ctx.quadraticCurveTo(-78, -74, -8, -78);
+    ctx.quadraticCurveTo(64, -76, 76, -12);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Cannon barrel
+    ctx.save();
+    ctx.translate(42, -52);
+    ctx.rotate(-0.26);
+    const barGrad = ctx.createLinearGradient(0, -16, 0, 16);
+    barGrad.addColorStop(0, '#ffffff');
+    barGrad.addColorStop(0.5, '#999999');
+    barGrad.addColorStop(1, '#222222');
+    ctx.fillStyle = barGrad;
+    ctx.beginPath();
+    ctx.roundRect(0, -13, 130, 26, 4);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#333333';
+    ctx.beginPath();
+    ctx.ellipse(130, 0, 8, 15, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+
     ctx.restore();
   }
 
@@ -678,10 +781,14 @@ export class AZRenderer {
       ctx.restore();
     }
 
-    // Power-up cubes
-    const puSize = maze.cellSize * POWERUP_SIZE_RATIO;
+    // Power-up cubes (classic size 0.32 vs slightly larger 0.37 for detailed HD icons)
+    const puSize = maze.cellSize * (this.skin.powerups === 'hd' ? POWERUP_SIZE_RATIO : 0.32);
     for (const pu of snapshot.powerups) {
-      this._drawPowerupCube(ctx, pu, puSize);
+      if (this.skin.powerups === 'hd') {
+        this._drawHdPowerupCube(ctx, pu, puSize);
+      } else {
+        this._drawClassicPowerupCube(ctx, pu, puSize);
+      }
     }
 
     // Laser aiming sightlines (continuous thin dashed line in tank color, 2 bounces)
@@ -839,7 +946,84 @@ export class AZRenderer {
     ctx.restore();
   }
 
-  _drawPowerupCube(ctx, pu, size) {
+  _drawClassicPowerupCube(ctx, pu, size) {
+    let pop = 1;
+    if (pu.age < 0.25) {
+      const t = pu.age / 0.25;
+      pop = t < 0.7 ? (t / 0.7) * 1.15 : 1.15 - ((t - 0.7) / 0.3) * 0.15;
+    }
+
+    ctx.save();
+    ctx.translate(pu.x, pu.y);
+    ctx.rotate(pu.angle);
+    ctx.scale(pop, pop);
+
+    const h = size * 0.5;
+    ctx.fillStyle = COLORS.powerupOuter;
+    ctx.fillRect(-h, -h, size, size);
+    const b1 = size * 0.08;
+    ctx.fillStyle = COLORS.powerupMid;
+    ctx.fillRect(-h + b1, -h + b1, size - b1 * 2, size - b1 * 2);
+    const b2 = size * 0.18;
+    ctx.fillStyle = COLORS.powerupInner;
+    ctx.fillRect(-h + b2, -h + b2, size - b2 * 2, size - b2 * 2);
+
+    ctx.fillStyle = COLORS.powerupIcon;
+    ctx.strokeStyle = COLORS.powerupIcon;
+
+    if (pu.type === 'missile') {
+      const s = size * 0.28;
+      ctx.beginPath();
+      ctx.moveTo(0, -s * 1.1);
+      ctx.lineTo(s * 0.36, -s * 0.15);
+      ctx.lineTo(s * 0.72, s * 0.85);
+      ctx.lineTo(s * 0.24, s * 0.65);
+      ctx.lineTo(0, s * 0.92);
+      ctx.lineTo(-s * 0.24, s * 0.65);
+      ctx.lineTo(-s * 0.72, s * 0.85);
+      ctx.lineTo(-s * 0.36, -s * 0.15);
+      ctx.closePath();
+      ctx.fill();
+    } else if (pu.type === 'gatling') {
+      const ringR = size * 0.18;
+      const dotR = size * 0.055;
+      for (let i = 0; i < 6; i++) {
+        const a = (i / 6) * Math.PI * 2;
+        ctx.beginPath();
+        ctx.arc(Math.cos(a) * ringR, Math.sin(a) * ringR, dotR, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else if (pu.type === 'laser') {
+      const s = size * 0.26;
+      ctx.lineWidth = Math.max(1.8, size * 0.09);
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'miter';
+      ctx.beginPath();
+      ctx.moveTo(-s * 0.45, -s * 0.95);
+      ctx.lineTo(s * 0.48, -s * 0.18);
+      ctx.lineTo(-s * 0.38, s * 0.22);
+      ctx.lineTo(s * 0.45, s * 0.95);
+      ctx.stroke();
+    } else if (pu.type === 'frag') {
+      const outerR = size * 0.32;
+      const innerR = size * 0.11;
+      ctx.beginPath();
+      for (let i = 0; i < 12; i++) {
+        const a = (i / 12) * Math.PI * 2 - Math.PI / 2;
+        const r = i % 2 === 0 ? outerR : innerR;
+        const px = Math.cos(a) * r;
+        const py = Math.sin(a) * r;
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    ctx.restore();
+  }
+
+  _drawHdPowerupCube(ctx, pu, size) {
     // Pop-in animation on newly spawned cube + subtle idle pulse
     let pop = 1;
     if (pu.age < 0.25) {
@@ -1214,12 +1398,13 @@ export class AZRenderer {
 
     ctx.rotate(tank.angle);
 
-    const spriteImg = tank.weapon === 'normal'
-      ? this.sprites.top[pc.id]
-      : this.sprites.hull[pc.id];
+    const spriteImg =
+      this.skin.tanks === 'hd' && this.sprites
+        ? (tank.weapon === 'normal' ? this.sprites.top[pc.id] : this.sprites.hull[pc.id])
+        : null;
 
     if (this._isReady(spriteImg)) {
-      // Preserve natural PNG aspect ratio aligned exactly to physics hull center
+      // HD transparent PNG tank sprite aligned exactly to physics hull center
       const drawH = wid * 1.12;
       const drawW = drawH * (spriteImg.naturalWidth / spriteImg.naturalHeight);
       const drawX = -drawW * this.tankMeta.pivotNormX;
@@ -1235,32 +1420,99 @@ export class AZRenderer {
       ctx.drawImage(spriteImg, drawX, drawY, drawW, drawH);
       ctx.restore();
 
-      // Overlay crisp special weapon attachment when holding a power-up
       if (tank.weapon !== 'normal') {
         this._drawSpecialWeaponMount(ctx, tank, pc, hl, wid);
       }
     } else {
-      // Vector fallback while PNG loads
-      const treadH = wid * 0.2;
-      ctx.fillStyle = pc.dark;
-      ctx.strokeStyle = '#111111';
-      ctx.lineWidth = Math.max(1.2, wid * 0.06);
-      ctx.fillRect(-hl, -hw, len, treadH);
-      ctx.strokeRect(-hl, -hw, len, treadH);
-      ctx.fillRect(-hl, hw - treadH, len, treadH);
-      ctx.strokeRect(-hl, hw - treadH, len, treadH);
-      ctx.fillStyle = pc.main;
-      ctx.fillRect(-hl * 0.94, -hw + treadH * 0.75, len * 0.94, wid - treadH * 1.5);
-      ctx.strokeRect(-hl * 0.94, -hw + treadH * 0.75, len * 0.94, wid - treadH * 1.5);
-      ctx.fillRect(hl * 0.15, -wid * 0.13, hl * 1.08, wid * 0.26);
-      ctx.strokeRect(hl * 0.15, -wid * 0.13, hl * 1.08, wid * 0.26);
-      ctx.beginPath();
-      ctx.arc(0, 0, wid * 0.34, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
+      // Classic AZ v2.1 crisp vector tank (default!)
+      this._drawClassicTopDownTankBody(ctx, tank, pc, len, wid, hl, hw);
     }
 
     ctx.restore();
+  }
+
+  _drawClassicTopDownTankBody(ctx, tank, pc, len, wid, hl, hw) {
+    const treadH = wid * 0.2;
+    ctx.fillStyle = pc.dark;
+    ctx.strokeStyle = '#111111';
+    ctx.lineWidth = Math.max(1.2, wid * 0.06);
+    ctx.fillRect(-hl, -hw, len, treadH);
+    ctx.strokeRect(-hl, -hw, len, treadH);
+    ctx.fillRect(-hl, hw - treadH, len, treadH);
+    ctx.strokeRect(-hl, hw - treadH, len, treadH);
+
+    ctx.fillStyle = pc.main;
+    ctx.fillRect(-hl * 0.94, -hw + treadH * 0.75, len * 0.94, wid - treadH * 1.5);
+    ctx.strokeRect(-hl * 0.94, -hw + treadH * 0.75, len * 0.94, wid - treadH * 1.5);
+
+    if (tank.weapon === 'missile') {
+      const prongY = wid * 0.14;
+      ctx.fillStyle = '#555555';
+      ctx.fillRect(hl * 0.15, -prongY - 2, hl * 0.95, 3);
+      ctx.fillRect(hl * 0.15, prongY - 1, hl * 0.95, 3);
+      if (tank.weaponLoaded) {
+        ctx.fillStyle = pc.main;
+        ctx.strokeStyle = '#111111';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.moveTo(hl * 1.45, 0);
+        ctx.lineTo(hl * 0.55, -wid * 0.18);
+        ctx.lineTo(hl * 0.7, 0);
+        ctx.lineTo(hl * 0.55, wid * 0.18);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      }
+    } else if (tank.weapon === 'gatling') {
+      ctx.fillStyle = pc.dark;
+      ctx.fillRect(hl * 0.15, -wid * 0.21, hl * 1.08, wid * 0.42);
+      ctx.strokeRect(hl * 0.15, -wid * 0.21, hl * 1.08, wid * 0.42);
+      ctx.strokeStyle = '#111111';
+      ctx.lineWidth = 1;
+      for (const gy of [-wid * 0.08, 0, wid * 0.08]) {
+        ctx.beginPath();
+        ctx.moveTo(hl * 0.35, gy);
+        ctx.lineTo(hl * 1.22, gy);
+        ctx.stroke();
+      }
+    } else if (tank.weapon === 'laser') {
+      ctx.fillStyle = pc.main;
+      ctx.strokeStyle = '#111111';
+      ctx.lineWidth = Math.max(1.2, wid * 0.06);
+      ctx.beginPath();
+      ctx.moveTo(hl * 0.25, -wid * 0.08);
+      ctx.lineTo(hl * 1.05, -wid * 0.34);
+      ctx.quadraticCurveTo(hl * 0.85, 0, hl * 1.05, wid * 0.34);
+      ctx.lineTo(hl * 0.25, wid * 0.08);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    } else if (tank.weapon === 'frag') {
+      ctx.fillStyle = '#333333';
+      ctx.strokeStyle = '#111111';
+      ctx.lineWidth = Math.max(1.2, wid * 0.06);
+      ctx.fillRect(hl * 0.18, -wid * 0.24, hl * 0.92, wid * 0.48);
+      ctx.strokeRect(hl * 0.18, -wid * 0.24, hl * 0.92, wid * 0.48);
+    } else {
+      ctx.fillStyle = pc.main;
+      ctx.strokeStyle = '#111111';
+      ctx.lineWidth = Math.max(1.2, wid * 0.06);
+      ctx.fillRect(hl * 0.15, -wid * 0.13, hl * 1.08, wid * 0.26);
+      ctx.strokeRect(hl * 0.15, -wid * 0.13, hl * 1.08, wid * 0.26);
+    }
+
+    const turR = wid * 0.34;
+    const turGrad = ctx.createRadialGradient(-turR * 0.3, -turR * 0.3, turR * 0.1, 0, 0, turR);
+    turGrad.addColorStop(0, pc.light);
+    turGrad.addColorStop(0.65, pc.main);
+    turGrad.addColorStop(1, pc.dark);
+    ctx.fillStyle = turGrad;
+    ctx.strokeStyle = '#111111';
+    ctx.lineWidth = Math.max(1.2, wid * 0.06);
+    ctx.beginPath();
+    ctx.arc(0, 0, turR, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
   }
 
   _drawSpecialWeaponMount(ctx, tank, pc, hl, wid) {
@@ -1470,7 +1722,7 @@ export class AZRenderer {
 
     const tankMap = new Map((snapshot.tanks || []).map((t) => [t.id, t]));
     const count = players.length;
-    const topStart = 46; // below the top-left "← Меню" button
+    const topStart = 58; // below stacked top-left "← Меню" + "⚙ Вид" buttons
     const bottomEnd = this.viewH - 42; // above the bottom-left mute icon
     const usableH = Math.max(80, bottomEnd - topStart);
     const slotH = Math.min(72, usableH / count);
@@ -1616,7 +1868,7 @@ export class AZRenderer {
     ctx.save();
     ctx.translate(x, y);
 
-    const hudImg = this.sprites.hud[pc.id];
+    const hudImg = this.skin.tanks === 'hd' && this.sprites ? this.sprites.hud[pc.id] : null;
     if (this._isReady(hudImg)) {
       const targetW = 84;
       const targetH = targetW * (hudImg.naturalHeight / hudImg.naturalWidth);
@@ -1628,7 +1880,6 @@ export class AZRenderer {
       ctx.drawImage(hudImg, -targetW * 0.5, -targetH * 0.56, targetW, targetH);
       ctx.restore();
 
-      // Sleek weapon badge pill above HUD tank when holding a special power-up
       if (weapon && weapon !== 'normal') {
         const badge = {
           missile: { label: 'РАКЕТА', bg: '#e53935' },
@@ -1657,13 +1908,139 @@ export class AZRenderer {
       return;
     }
 
-    // Fallback simple silhouette while PNG decodes
+    // Classic AZ v2.1 stylized vector side-view tank (default!)
     if (faceLeft) ctx.scale(-1, 1);
-    ctx.fillStyle = pc.main;
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
     ctx.strokeStyle = '#111111';
-    ctx.lineWidth = 2;
-    ctx.fillRect(-30, -8, 60, 22);
-    ctx.strokeRect(-30, -8, 60, 22);
+    ctx.lineWidth = 2.4;
+
+    if (weapon === 'gatling') {
+      ctx.fillStyle = pc.main;
+      ctx.beginPath();
+      ctx.moveTo(-18, -6);
+      ctx.quadraticCurveTo(-24, -36, -6, -42);
+      ctx.lineTo(2, -32);
+      ctx.quadraticCurveTo(-10, -28, -8, -8);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = pc.main;
+      ctx.save();
+      ctx.translate(4, -14);
+      ctx.rotate(-0.18);
+      ctx.fillRect(0, -7, 40, 14);
+      ctx.strokeRect(0, -7, 40, 14);
+      ctx.lineWidth = 1.4;
+      for (const ry of [-3.5, 0, 3.5]) {
+        ctx.beginPath();
+        ctx.moveTo(4, ry);
+        ctx.lineTo(39, ry);
+        ctx.stroke();
+      }
+      ctx.restore();
+    } else if (weapon === 'laser') {
+      ctx.save();
+      ctx.translate(2, -16);
+      ctx.rotate(-0.22);
+      ctx.fillStyle = pc.dark;
+      ctx.beginPath();
+      ctx.ellipse(26, 0, 11, 20, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = pc.main;
+      ctx.beginPath();
+      ctx.moveTo(0, -5);
+      ctx.lineTo(22, -19);
+      ctx.lineTo(22, 19);
+      ctx.lineTo(0, 5);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(12, 0);
+      ctx.lineTo(34, 0);
+      ctx.stroke();
+      ctx.restore();
+    } else if (weapon === 'missile') {
+      ctx.fillStyle = pc.main;
+      ctx.beginPath();
+      ctx.moveTo(32, -26);
+      ctx.lineTo(4, -33);
+      ctx.lineTo(-14, -29);
+      ctx.lineTo(-22, -36);
+      ctx.lineTo(-18, -22);
+      ctx.lineTo(4, -19);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    } else if (weapon === 'frag') {
+      ctx.save();
+      ctx.translate(4, -13);
+      ctx.rotate(-0.28);
+      ctx.fillStyle = pc.dark;
+      ctx.fillRect(0, -9, 30, 18);
+      ctx.strokeRect(0, -9, 30, 18);
+      ctx.restore();
+    } else {
+      ctx.save();
+      ctx.translate(4, -14);
+      ctx.rotate(-0.26);
+      ctx.fillStyle = pc.main;
+      ctx.fillRect(0, -4.5, 38, 9);
+      ctx.strokeRect(0, -4.5, 38, 9);
+      ctx.fillStyle = pc.dark;
+      ctx.beginPath();
+      ctx.ellipse(38, 0, 3.2, 5.2, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    ctx.fillStyle = pc.main;
+    ctx.beginPath();
+    ctx.moveTo(-22, -5);
+    ctx.quadraticCurveTo(-18, -24, 0, -24);
+    ctx.quadraticCurveTo(17, -24, 20, -5);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = pc.main;
+    ctx.beginPath();
+    ctx.moveTo(-36, 4);
+    ctx.lineTo(-24, -6);
+    ctx.lineTo(26, -6);
+    ctx.lineTo(40, 4);
+    ctx.lineTo(32, 18);
+    ctx.lineTo(-32, 18);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = pc.dark;
+    ctx.beginPath();
+    ctx.moveTo(-2, 4);
+    ctx.lineTo(40, 4);
+    ctx.lineTo(32, 18);
+    ctx.lineTo(-4, 18);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#111111';
+    ctx.beginPath();
+    ctx.roundRect(-34, 4, 34, 16, 7);
+    ctx.fill();
+    ctx.strokeStyle = pc.light;
+    ctx.lineWidth = 1.6;
+    for (let i = 0; i < 4; i++) {
+      ctx.beginPath();
+      ctx.arc(-28 + i * 7.5, 13, 3.2, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
     ctx.restore();
   }
 

@@ -61,15 +61,21 @@ html, body {
   z-index: 20;
 }
 
-#top-bar > :root {
-  --sat: env(safe-area-inset-top, 0px);
-  --sar: env(safe-area-inset-right, 0px);
-  --sab: env(safe-area-inset-bottom, 0px);
-  --sal: env(safe-area-inset-left, 0px);
+#top-bar > * {
+  pointer-events: auto;
 }
 
-* {
-  pointer-events: auto;
+.top-left-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.customize-floating {
+  position: fixed;
+  top: max(12px, env(safe-area-inset-top));
+  right: max(12px, env(safe-area-inset-right));
+  z-index: 35;
 }
 
 #online-badge {
@@ -697,6 +703,87 @@ input[type="text"]:focus {
   letter-spacing: 0.6px;
 }
 
+/* Customization modal */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: rgba(15, 18, 22, 0.42);
+  backdrop-filter: blur(3px);
+  -webkit-backdrop-filter: blur(3px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+
+.custom-card {
+  max-width: 400px;
+}
+
+.custom-desc {
+  font-size: 13px;
+  color: #555;
+  line-height: 1.4;
+}
+
+.custom-group {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.custom-label {
+  font-size: 12px;
+  font-weight: 800;
+  color: #444;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+}
+
+.seg-control {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  padding: 4px;
+  background: #efefef;
+  border: 1.5px solid #d2d2d2;
+  border-radius: 12px;
+}
+
+.seg-btn {
+  appearance: none;
+  border: 1.5px solid transparent;
+  background: transparent;
+  color: #444;
+  font-size: 13px;
+  font-weight: 700;
+  padding: 10px 8px;
+  border-radius: 9px;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.seg-btn.active {
+  background: #ffffff;
+  color: #111111;
+  border-color: #222222;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.08);
+}
+
+.custom-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 4px;
+}
+
+.small-primary {
+  padding: 9px 20px;
+  font-size: 14px;
+}
+
 #toast {
   position: fixed;
   top: max(56px, calc(env(safe-area-inset-top) + 46px));
@@ -777,6 +864,11 @@ input[type="text"]:focus {
     left: max(6px, env(safe-area-inset-left));
     right: max(6px, env(safe-area-inset-right));
     align-items: flex-start;
+  }
+  .top-left-group {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
   }
   #online-badge {
     flex-direction: column;

@@ -21,6 +21,12 @@ const btnMute = document.getElementById('btn-mute');
 const iconSoundOn = document.getElementById('icon-sound-on');
 const iconSoundOff = document.getElementById('icon-sound-off');
 
+const btnCustomizeTitle = document.getElementById('btn-customize-title');
+const btnCustomizeIngame = document.getElementById('btn-customize-ingame');
+const modalCustomize = document.getElementById('modal-customize');
+const segTanks = document.getElementById('seg-tanks');
+const segPowerups = document.getElementById('seg-powerups');
+
 const connStatus = document.getElementById('conn-status');
 const inputPlayerName = document.getElementById('input-player-name');
 const inputRoomCode = document.getElementById('input-room-code');
@@ -38,6 +44,47 @@ const toastEl = document.getElementById('toast');
 
 const sound = new SoundEngine();
 const renderer = new AZRenderer(canvas);
+
+// Visual customization settings (strictly defaults to Classic AZ v2.1)
+const DEFAULT_SKIN = { tanks: 'classic', powerups: 'classic' };
+let skinSettings = loadSkinSettings();
+renderer.setSkin(skinSettings);
+
+function loadSkinSettings() {
+  try {
+    const raw = localStorage.getItem('az_skin_v1');
+    if (!raw) return { ...DEFAULT_SKIN };
+    const parsed = JSON.parse(raw);
+    return {
+      tanks: parsed.tanks === 'hd' ? 'hd' : 'classic',
+      powerups: parsed.powerups === 'hd' ? 'hd' : 'classic',
+    };
+  } catch {
+    return { ...DEFAULT_SKIN };
+  }
+}
+
+function applySkinSettings(next) {
+  skinSettings = {
+    tanks: next.tanks === 'hd' ? 'hd' : 'classic',
+    powerups: next.powerups === 'hd' ? 'hd' : 'classic',
+  };
+  renderer.setSkin(skinSettings);
+  try {
+    localStorage.setItem('az_skin_v1', JSON.stringify(skinSettings));
+  } catch {}
+  syncCustomizeUi();
+}
+
+function syncCustomizeUi() {
+  segTanks.querySelectorAll('.seg-btn').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.value === skinSettings.tanks);
+  });
+  segPowerups.querySelectorAll('.seg-btn').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.value === skinSettings.powerups);
+  });
+}
+syncCustomizeUi();
 
 // App state
 let screen = 'title'; // 'title' | 'local_ready' | 'local_play' | 'online_lobby' | 'online_room' | 'online_play'
@@ -123,6 +170,7 @@ function setScreen(next) {
     next === 'local_ready' || next === 'local_play' || next === 'online_play';
   topBar.classList.toggle('hidden', !inPlayOrReady);
   onlineBadge.classList.toggle('hidden', next !== 'online_play');
+  btnCustomizeTitle.classList.toggle('hidden', next !== 'title');
 
   const showMobile = next === 'online_play' && inputManager.shouldShowMobileControls();
   mobileControls.classList.toggle('hidden', !showMobile);
@@ -513,6 +561,42 @@ btnMute.addEventListener('click', () => {
   sound.unlock();
   sound.toggleMute();
   syncMuteIcon();
+});
+
+// Customization modal bindings
+function openCustomizeModal() {
+  sound.unlock();
+  syncCustomizeUi();
+  modalCustomize.classList.remove('hidden');
+}
+
+function closeCustomizeModal() {
+  modalCustomize.classList.add('hidden');
+}
+
+btnCustomizeTitle.addEventListener('click', openCustomizeModal);
+btnCustomizeIngame.addEventListener('click', openCustomizeModal);
+document.getElementById('btn-custom-close').addEventListener('click', closeCustomizeModal);
+document.getElementById('btn-custom-done').addEventListener('click', closeCustomizeModal);
+modalCustomize.addEventListener('click', (e) => {
+  if (e.target === modalCustomize) closeCustomizeModal();
+});
+
+segTanks.addEventListener('click', (e) => {
+  const btn = e.target.closest('.seg-btn');
+  if (!btn) return;
+  applySkinSettings({ ...skinSettings, tanks: btn.dataset.value });
+});
+
+segPowerups.addEventListener('click', (e) => {
+  const btn = e.target.closest('.seg-btn');
+  if (!btn) return;
+  applySkinSettings({ ...skinSettings, powerups: btn.dataset.value });
+});
+
+document.getElementById('btn-custom-reset').addEventListener('click', () => {
+  applySkinSettings({ ...DEFAULT_SKIN });
+  showToast('Включён стандартный классический вид');
 });
 
 function handleViewportChange() {
