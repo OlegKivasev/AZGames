@@ -34,7 +34,37 @@ export class AZRenderer {
     // Static decorative circular maze lines for title backdrop
     this.titleMazeSeed = this._buildTitleMazeDecor();
 
+    // High-resolution transparent PNG tank sprites (top-down, hull-only for special weapons, HUD side-view, hero)
+    this.tankMeta = {
+      pivotNormX: 0.4446,
+      pivotNormY: 0.5,
+      hullLenFraction: 0.8787,
+      hullWidFraction: 0.9822,
+    };
+    this.sprites = this._loadTankSprites();
+
     this.resize();
+  }
+
+  _loadTankSprites() {
+    const loadImg = (src) => {
+      const img = new Image();
+      img.decoding = 'async';
+      img.src = src;
+      return img;
+    };
+    const colors = ['red', 'green', 'blue', 'yellow'];
+    const sprites = { top: {}, hull: {}, hud: {}, hero: loadImg('/assets/tanks/hero_tank.png') };
+    for (const c of colors) {
+      sprites.top[c] = loadImg(`/assets/tanks/tank_top_${c}.png`);
+      sprites.hull[c] = loadImg(`/assets/tanks/tank_hull_${c}.png`);
+      sprites.hud[c] = loadImg(`/assets/tanks/hud_tank_${c}.png`);
+    }
+    return sprites;
+  }
+
+  _isReady(img) {
+    return !!(img && img.complete && img.naturalWidth > 0);
   }
 
   resize() {
@@ -397,94 +427,22 @@ export class AZRenderer {
     ctx.closePath();
     ctx.fill();
 
-    // Iconic AZ v2.1 Hero Tank illustration (angled 3/4 view)
-    ctx.save();
-    ctx.translate(-10, 10);
-
-    // Lower hull & tracks
-    ctx.fillStyle = '#111111';
-    ctx.strokeStyle = '#111111';
-    ctx.lineWidth = 4;
-    ctx.lineJoin = 'round';
-
-    // Track silhouette
-    ctx.beginPath();
-    ctx.moveTo(-145, 74);
-    ctx.lineTo(-162, 42);
-    ctx.lineTo(-140, 14);
-    ctx.lineTo(128, 10);
-    ctx.lineTo(154, 34);
-    ctx.lineTo(138, 74);
-    ctx.closePath();
-    ctx.fill();
-
-    // Track white inner rim & road wheels
-    ctx.strokeStyle = '#ffffff';
-    ctx.lineWidth = 4;
-    for (let i = 0; i < 5; i++) {
-      const wx = -112 + i * 54;
-      ctx.beginPath();
-      ctx.ellipse(wx, 50, 17, 15, -0.1, 0, Math.PI * 2);
-      ctx.stroke();
+    // Iconic AZ v2.1 Hero Tank PNG illustration
+    if (this._isReady(this.sprites.hero)) {
+      const img = this.sprites.hero;
+      const targetW = 350;
+      const targetH = targetW * (img.naturalHeight / img.naturalWidth);
+      ctx.save();
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(img, -targetW * 0.49, -targetH * 0.62, targetW, targetH);
+      ctx.restore();
+    } else {
+      // Lightweight fallback while PNG decodes
       ctx.fillStyle = '#555555';
-      ctx.fill();
+      ctx.fillRect(-100, -30, 200, 70);
     }
 
-    // Upper armored hull
-    const hullGrad = ctx.createLinearGradient(0, -18, 0, 38);
-    hullGrad.addColorStop(0, '#f0f0f0');
-    hullGrad.addColorStop(0.55, '#999999');
-    hullGrad.addColorStop(1, '#333333');
-    ctx.fillStyle = hullGrad;
-    ctx.strokeStyle = '#111111';
-    ctx.lineWidth = 5;
-    ctx.beginPath();
-    ctx.moveTo(-148, 22);
-    ctx.lineTo(-105, -14);
-    ctx.lineTo(112, -16);
-    ctx.lineTo(160, 16);
-    ctx.lineTo(138, 34);
-    ctx.lineTo(-132, 34);
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
-
-    // Turret dome
-    const turretGrad = ctx.createLinearGradient(-40, -90, 60, -10);
-    turretGrad.addColorStop(0, '#ffffff');
-    turretGrad.addColorStop(0.45, '#b8b8b8');
-    turretGrad.addColorStop(1, '#3d3d3d');
-    ctx.fillStyle = turretGrad;
-    ctx.beginPath();
-    ctx.moveTo(-88, -10);
-    ctx.quadraticCurveTo(-78, -74, -8, -78);
-    ctx.quadraticCurveTo(64, -76, 76, -12);
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
-
-    // Cannon barrel extending upper-right
-    ctx.save();
-    ctx.translate(42, -52);
-    ctx.rotate(-0.26);
-    const barGrad = ctx.createLinearGradient(0, -16, 0, 16);
-    barGrad.addColorStop(0, '#ffffff');
-    barGrad.addColorStop(0.5, '#999999');
-    barGrad.addColorStop(1, '#222222');
-    ctx.fillStyle = barGrad;
-    ctx.beginPath();
-    ctx.roundRect(0, -13, 130, 26, 4);
-    ctx.fill();
-    ctx.stroke();
-    // Muzzle tip
-    ctx.fillStyle = '#333333';
-    ctx.beginPath();
-    ctx.ellipse(130, 0, 8, 15, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
-    ctx.restore();
-
-    ctx.restore();
     ctx.restore();
     ctx.restore();
   }
@@ -1242,113 +1200,150 @@ export class AZRenderer {
     ctx.save();
     ctx.translate(tank.x, tank.y);
 
-    // Subtle pulsing indicator ring for your own tank in online mode
+    // Subtle indicator ring for your own tank in online mode
     if (isMe) {
       ctx.save();
       ctx.strokeStyle = pc.main;
       ctx.globalAlpha = 0.28;
       ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.arc(0, 0, hl * 1.42, 0, Math.PI * 2);
+      ctx.arc(0, 0, hl * 1.48, 0, Math.PI * 2);
       ctx.stroke();
       ctx.restore();
     }
 
     ctx.rotate(tank.angle);
 
-    // Left & right tread strips
-    const treadH = wid * 0.2;
-    ctx.fillStyle = pc.dark;
+    const spriteImg = tank.weapon === 'normal'
+      ? this.sprites.top[pc.id]
+      : this.sprites.hull[pc.id];
+
+    if (this._isReady(spriteImg)) {
+      // Preserve natural PNG aspect ratio aligned exactly to physics hull center
+      const drawH = wid * 1.12;
+      const drawW = drawH * (spriteImg.naturalWidth / spriteImg.naturalHeight);
+      const drawX = -drawW * this.tankMeta.pivotNormX;
+      const drawY = -drawH * this.tankMeta.pivotNormY;
+
+      ctx.save();
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.28)';
+      ctx.shadowBlur = Math.max(3, wid * 0.14);
+      ctx.shadowOffsetX = 0;
+      ctx.shadowOffsetY = Math.max(1.5, wid * 0.06);
+      ctx.drawImage(spriteImg, drawX, drawY, drawW, drawH);
+      ctx.restore();
+
+      // Overlay crisp special weapon attachment when holding a power-up
+      if (tank.weapon !== 'normal') {
+        this._drawSpecialWeaponMount(ctx, tank, pc, hl, wid);
+      }
+    } else {
+      // Vector fallback while PNG loads
+      const treadH = wid * 0.2;
+      ctx.fillStyle = pc.dark;
+      ctx.strokeStyle = '#111111';
+      ctx.lineWidth = Math.max(1.2, wid * 0.06);
+      ctx.fillRect(-hl, -hw, len, treadH);
+      ctx.strokeRect(-hl, -hw, len, treadH);
+      ctx.fillRect(-hl, hw - treadH, len, treadH);
+      ctx.strokeRect(-hl, hw - treadH, len, treadH);
+      ctx.fillStyle = pc.main;
+      ctx.fillRect(-hl * 0.94, -hw + treadH * 0.75, len * 0.94, wid - treadH * 1.5);
+      ctx.strokeRect(-hl * 0.94, -hw + treadH * 0.75, len * 0.94, wid - treadH * 1.5);
+      ctx.fillRect(hl * 0.15, -wid * 0.13, hl * 1.08, wid * 0.26);
+      ctx.strokeRect(hl * 0.15, -wid * 0.13, hl * 1.08, wid * 0.26);
+      ctx.beginPath();
+      ctx.arc(0, 0, wid * 0.34, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  }
+
+  _drawSpecialWeaponMount(ctx, tank, pc, hl, wid) {
+    ctx.save();
     ctx.strokeStyle = '#111111';
-    ctx.lineWidth = Math.max(1.2, wid * 0.06);
-    ctx.fillRect(-hl, -hw, len, treadH);
-    ctx.strokeRect(-hl, -hw, len, treadH);
-    ctx.fillRect(-hl, hw - treadH, len, treadH);
-    ctx.strokeRect(-hl, hw - treadH, len, treadH);
+    ctx.lineWidth = Math.max(1.2, wid * 0.055);
+    ctx.lineJoin = 'round';
 
-    // Main armored hull body
-    ctx.fillStyle = pc.main;
-    ctx.fillRect(-hl * 0.94, -hw + treadH * 0.75, len * 0.94, wid - treadH * 1.5);
-    ctx.strokeRect(-hl * 0.94, -hw + treadH * 0.75, len * 0.94, wid - treadH * 1.5);
-
-    // Weapon barrel / launcher attachment
     if (tank.weapon === 'missile') {
-      // Twin metallic prongs
-      const prongY = wid * 0.14;
-      ctx.fillStyle = '#555555';
-      ctx.fillRect(hl * 0.15, -prongY - 2, hl * 0.95, 3);
-      ctx.fillRect(hl * 0.15, prongY - 1, hl * 0.95, 3);
-      // Loaded tank-colored pointed missile between prongs
+      // Twin metallic launcher rails
+      const railY = wid * 0.16;
+      ctx.fillStyle = '#4f5660';
+      ctx.fillRect(hl * 0.42, -railY - 2.2, hl * 0.85, 3.6);
+      ctx.strokeRect(hl * 0.42, -railY - 2.2, hl * 0.85, 3.6);
+      ctx.fillRect(hl * 0.42, railY - 1.4, hl * 0.85, 3.6);
+      ctx.strokeRect(hl * 0.42, railY - 1.4, hl * 0.85, 3.6);
+
       if (tank.weaponLoaded) {
-        ctx.fillStyle = pc.main;
-        ctx.strokeStyle = '#111111';
-        ctx.lineWidth = 1.2;
+        // Detailed pointed rocket loaded between rails
+        ctx.fillStyle = '#f5f7fa';
         ctx.beginPath();
-        ctx.moveTo(hl * 1.45, 0);
-        ctx.lineTo(hl * 0.55, -wid * 0.18);
-        ctx.lineTo(hl * 0.7, 0);
-        ctx.lineTo(hl * 0.55, wid * 0.18);
+        ctx.moveTo(hl * 1.58, 0);
+        ctx.lineTo(hl * 0.68, -wid * 0.18);
+        ctx.lineTo(hl * 0.82, 0);
+        ctx.lineTo(hl * 0.68, wid * 0.18);
         ctx.closePath();
         ctx.fill();
         ctx.stroke();
+        // Crimson warhead tip
+        ctx.fillStyle = pc.main;
+        ctx.beginPath();
+        ctx.moveTo(hl * 1.58, 0);
+        ctx.lineTo(hl * 1.12, -wid * 0.1);
+        ctx.lineTo(hl * 1.12, wid * 0.1);
+        ctx.closePath();
+        ctx.fill();
       }
     } else if (tank.weapon === 'gatling') {
-      // Thick multi-barrel rotary gun
-      ctx.fillStyle = pc.dark;
-      ctx.fillRect(hl * 0.15, -wid * 0.21, hl * 1.08, wid * 0.42);
-      ctx.strokeRect(hl * 0.15, -wid * 0.21, hl * 1.08, wid * 0.42);
-      // Barrel grooves
-      ctx.strokeStyle = '#111111';
-      ctx.lineWidth = 1;
-      for (const gy of [-wid * 0.08, 0, wid * 0.08]) {
+      // Heavy multi-barrel rotary Gatling gun
+      const gw = hl * 1.05;
+      const gh = wid * 0.36;
+      ctx.fillStyle = '#4a5058';
+      ctx.fillRect(hl * 0.38, -gh * 0.5, gw, gh);
+      ctx.strokeRect(hl * 0.38, -gh * 0.5, gw, gh);
+      // Barrel flutes & brass front collar
+      ctx.strokeStyle = '#1a1a1a';
+      ctx.lineWidth = 1.1;
+      for (const gy of [-gh * 0.25, 0, gh * 0.25]) {
         ctx.beginPath();
-        ctx.moveTo(hl * 0.35, gy);
-        ctx.lineTo(hl * 1.22, gy);
+        ctx.moveTo(hl * 0.46, gy);
+        ctx.lineTo(hl * 0.38 + gw, gy);
         ctx.stroke();
       }
+      ctx.fillStyle = '#ffb300';
+      ctx.fillRect(hl * 0.38 + gw * 0.68, -gh * 0.55, gw * 0.15, gh * 1.1);
+      ctx.strokeRect(hl * 0.38 + gw * 0.68, -gh * 0.55, gw * 0.15, gh * 1.1);
     } else if (tank.weapon === 'laser') {
-      // Short flared parabolic dish/cone emitter (exact AZ v2.1!)
-      ctx.fillStyle = pc.main;
-      ctx.strokeStyle = '#111111';
-      ctx.lineWidth = Math.max(1.2, wid * 0.06);
+      // Parabolic cyan-glowing laser emitter dish
+      ctx.fillStyle = '#37474f';
       ctx.beginPath();
-      ctx.moveTo(hl * 0.25, -wid * 0.08);
-      ctx.lineTo(hl * 1.05, -wid * 0.34);
-      ctx.quadraticCurveTo(hl * 0.85, 0, hl * 1.05, wid * 0.34);
-      ctx.lineTo(hl * 0.25, wid * 0.08);
+      ctx.moveTo(hl * 0.38, -wid * 0.10);
+      ctx.lineTo(hl * 1.24, -wid * 0.34);
+      ctx.quadraticCurveTo(hl * 1.02, 0, hl * 1.24, wid * 0.34);
+      ctx.lineTo(hl * 0.38, wid * 0.10);
       ctx.closePath();
       ctx.fill();
       ctx.stroke();
+      // Glowing cyan core tip
+      ctx.fillStyle = '#00e5ff';
+      ctx.beginPath();
+      ctx.arc(hl * 1.14, 0, wid * 0.10, 0, Math.PI * 2);
+      ctx.fill();
     } else if (tank.weapon === 'frag') {
-      // Short thick mortar cannon
-      ctx.fillStyle = '#333333';
-      ctx.strokeStyle = '#111111';
-      ctx.lineWidth = Math.max(1.2, wid * 0.06);
-      ctx.fillRect(hl * 0.18, -wid * 0.24, hl * 0.92, wid * 0.48);
-      ctx.strokeRect(hl * 0.18, -wid * 0.24, hl * 0.92, wid * 0.48);
-    } else {
-      // Classic normal rectangular barrel
-      ctx.fillStyle = pc.main;
-      ctx.strokeStyle = '#111111';
-      ctx.lineWidth = Math.max(1.2, wid * 0.06);
-      ctx.fillRect(hl * 0.15, -wid * 0.13, hl * 1.08, wid * 0.26);
-      ctx.strokeRect(hl * 0.15, -wid * 0.13, hl * 1.08, wid * 0.26);
+      // Short heavy iron mortar barrel with hazard orange band
+      const mw = hl * 0.88;
+      const mh = wid * 0.44;
+      ctx.fillStyle = '#2f353d';
+      ctx.fillRect(hl * 0.36, -mh * 0.5, mw, mh);
+      ctx.strokeRect(hl * 0.36, -mh * 0.5, mw, mh);
+      ctx.fillStyle = '#ff6d00';
+      ctx.fillRect(hl * 0.36 + mw * 0.58, -mh * 0.5, mw * 0.22, mh);
+      ctx.strokeRect(hl * 0.36 + mw * 0.58, -mh * 0.5, mw * 0.22, mh);
     }
-
-    // Centered circular turret dome with subtle 3D highlight
-    const turR = wid * 0.34;
-    const turGrad = ctx.createRadialGradient(-turR * 0.3, -turR * 0.3, turR * 0.1, 0, 0, turR);
-    turGrad.addColorStop(0, pc.light);
-    turGrad.addColorStop(0.65, pc.main);
-    turGrad.addColorStop(1, pc.dark);
-    ctx.fillStyle = turGrad;
-    ctx.strokeStyle = '#111111';
-    ctx.lineWidth = Math.max(1.2, wid * 0.06);
-    ctx.beginPath();
-    ctx.arc(0, 0, turR, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
-
     ctx.restore();
   }
 
@@ -1620,151 +1615,55 @@ export class AZRenderer {
   _drawSideViewTank(ctx, x, y, pc, weapon, faceLeft) {
     ctx.save();
     ctx.translate(x, y);
-    if (faceLeft) ctx.scale(-1, 1);
 
-    ctx.lineJoin = 'round';
-    ctx.lineCap = 'round';
-    ctx.strokeStyle = '#111111';
-    ctx.lineWidth = 2.4;
+    const hudImg = this.sprites.hud[pc.id];
+    if (this._isReady(hudImg)) {
+      const targetW = 84;
+      const targetH = targetW * (hudImg.naturalHeight / hudImg.naturalWidth);
 
-    // Weapon behind/on top of turret
-    if (weapon === 'gatling') {
-      // Curved segmented ammo belt arcing above turret (verified in step_284!)
-      ctx.fillStyle = pc.main;
-      ctx.beginPath();
-      ctx.moveTo(-18, -6);
-      ctx.quadraticCurveTo(-24, -36, -6, -42);
-      ctx.lineTo(2, -32);
-      ctx.quadraticCurveTo(-10, -28, -8, -8);
-      ctx.closePath();
-      ctx.fill();
-      ctx.stroke();
-
-      // 6-barrel rotary gun
-      ctx.fillStyle = pc.main;
       ctx.save();
-      ctx.translate(4, -14);
-      ctx.rotate(-0.18);
-      ctx.fillRect(0, -7, 40, 14);
-      ctx.strokeRect(0, -7, 40, 14);
-      ctx.lineWidth = 1.4;
-      for (const ry of [-3.5, 0, 3.5]) {
-        ctx.beginPath();
-        ctx.moveTo(4, ry);
-        ctx.lineTo(39, ry);
-        ctx.stroke();
+      if (faceLeft) ctx.scale(-1, 1);
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(hudImg, -targetW * 0.5, -targetH * 0.56, targetW, targetH);
+      ctx.restore();
+
+      // Sleek weapon badge pill above HUD tank when holding a special power-up
+      if (weapon && weapon !== 'normal') {
+        const badge = {
+          missile: { label: 'РАКЕТА', bg: '#e53935' },
+          gatling: { label: 'ПУЛЕМЁТ', bg: '#d98a00' },
+          laser:   { label: 'ЛАЗЕР', bg: '#0097a7' },
+          frag:    { label: 'БОМБА', bg: '#f4511e' },
+        }[weapon];
+        if (badge) {
+          ctx.save();
+          ctx.fillStyle = badge.bg;
+          ctx.strokeStyle = '#111111';
+          ctx.lineWidth = 1.6;
+          ctx.beginPath();
+          ctx.roundRect(-26, -targetH * 0.56 - 14, 52, 16, 6);
+          ctx.fill();
+          ctx.stroke();
+          ctx.fillStyle = '#ffffff';
+          ctx.font = '900 9px "Segoe UI", Arial, sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(badge.label, 0, -targetH * 0.56 - 6);
+          ctx.restore();
+        }
       }
       ctx.restore();
-    } else if (weapon === 'laser') {
-      // Giant parabolic emitter dish (verified in step_259!)
-      ctx.save();
-      ctx.translate(2, -16);
-      ctx.rotate(-0.22);
-      ctx.fillStyle = pc.dark;
-      ctx.beginPath();
-      ctx.ellipse(26, 0, 11, 20, 0, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
-      ctx.fillStyle = pc.main;
-      ctx.beginPath();
-      ctx.moveTo(0, -5);
-      ctx.lineTo(22, -19);
-      ctx.lineTo(22, 19);
-      ctx.lineTo(0, 5);
-      ctx.closePath();
-      ctx.fill();
-      ctx.stroke();
-      // Emitter prong inside dish
-      ctx.beginPath();
-      ctx.moveTo(12, 0);
-      ctx.lineTo(34, 0);
-      ctx.stroke();
-      ctx.restore();
-    } else if (weapon === 'missile') {
-      // Homing missile mounted atop turret (verified in step_163!)
-      ctx.fillStyle = pc.main;
-      ctx.beginPath();
-      ctx.moveTo(32, -26);
-      ctx.lineTo(4, -33);
-      ctx.lineTo(-14, -29);
-      ctx.lineTo(-22, -36);
-      ctx.lineTo(-18, -22);
-      ctx.lineTo(4, -19);
-      ctx.closePath();
-      ctx.fill();
-      ctx.stroke();
-    } else if (weapon === 'frag') {
-      // Short thick heavy mortar barrel
-      ctx.save();
-      ctx.translate(4, -13);
-      ctx.rotate(-0.28);
-      ctx.fillStyle = pc.dark;
-      ctx.fillRect(0, -9, 30, 18);
-      ctx.strokeRect(0, -9, 30, 18);
-      ctx.restore();
-    } else {
-      // Classic cannon barrel
-      ctx.save();
-      ctx.translate(4, -14);
-      ctx.rotate(-0.26);
-      ctx.fillStyle = pc.main;
-      ctx.fillRect(0, -4.5, 38, 9);
-      ctx.strokeRect(0, -4.5, 38, 9);
-      ctx.fillStyle = pc.dark;
-      ctx.beginPath();
-      ctx.ellipse(38, 0, 3.2, 5.2, 0, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
-      ctx.restore();
+      return;
     }
 
-    // Turret dome
+    // Fallback simple silhouette while PNG decodes
+    if (faceLeft) ctx.scale(-1, 1);
     ctx.fillStyle = pc.main;
-    ctx.beginPath();
-    ctx.moveTo(-22, -5);
-    ctx.quadraticCurveTo(-18, -24, 0, -24);
-    ctx.quadraticCurveTo(17, -24, 20, -5);
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
-
-    // Upper armored hull
-    ctx.fillStyle = pc.main;
-    ctx.beginPath();
-    ctx.moveTo(-36, 4);
-    ctx.lineTo(-24, -6);
-    ctx.lineTo(26, -6);
-    ctx.lineTo(40, 4);
-    ctx.lineTo(32, 18);
-    ctx.lineTo(-32, 18);
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
-
-    // Lower hull shadow
-    ctx.fillStyle = pc.dark;
-    ctx.beginPath();
-    ctx.moveTo(-2, 4);
-    ctx.lineTo(40, 4);
-    ctx.lineTo(32, 18);
-    ctx.lineTo(-4, 18);
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
-
-    // Front-side track assembly with 4 road wheels
-    ctx.fillStyle = '#111111';
-    ctx.beginPath();
-    ctx.roundRect(-34, 4, 34, 16, 7);
-    ctx.fill();
-    ctx.strokeStyle = pc.light;
-    ctx.lineWidth = 1.6;
-    for (let i = 0; i < 4; i++) {
-      ctx.beginPath();
-      ctx.arc(-28 + i * 7.5, 13, 3.2, 0, Math.PI * 2);
-      ctx.stroke();
-    }
-
+    ctx.strokeStyle = '#111111';
+    ctx.lineWidth = 2;
+    ctx.fillRect(-30, -8, 60, 22);
+    ctx.strokeRect(-30, -8, 60, 22);
     ctx.restore();
   }
 
