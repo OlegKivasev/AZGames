@@ -2,3 +2,8 @@ node_modules/
 .DS_Store
 *.log
 .env
+deploy/server.env
+deploy/*.key
+deploy/id_*
+*.pem
+
