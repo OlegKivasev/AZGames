@@ -1,0 +1,1415 @@
+import {
+  COLORS,
+  PLAYER_COLORS,
+  TANK_LENGTH_RATIO,
+  TANK_WIDTH_RATIO,
+  POWERUP_SIZE_RATIO,
+  LASER_PREVIEW_BOUNCES,
+  LASER_MAX_LENGTH_CELLS,
+} from '/shared/constants.js';
+import { traceLaserRay } from '/shared/physics.js';
+
+export class AZRenderer {
+  constructor(canvas) {
+    this.canvas = canvas;
+    this.ctx = canvas.getContext('2d');
+    this.dpr = Math.min(window.devicePixelRatio || 1, 2);
+    this.viewW = window.innerWidth;
+    this.viewH = window.innerHeight;
+
+    // Maze transform cache (for converting pointer screen coords <-> maze world coords)
+    this.mazeRect = { x: 0, y: 0, w: 0, h: 0, scale: 1 };
+
+    // Client-side particle systems
+    this.smokePuffs = []; // { x, y, vx, vy, r, maxR, color, alpha, ttl, maxTtl }
+    this.shards = []; // { x, y, vx, vy, rot, vrot, size, color, ttl, maxTtl, trailTimer }
+    this.scorches = []; // { x, y, r }
+    this.hudSparks = []; // { playerId, particles: [{ox, oy, vx, vy, r, color, ttl, maxTtl}] }
+
+    // Trailing hollow circle for Local 3P mouse crosshair
+    this.trailMouseX = 0;
+    this.trailMouseY = 0;
+
+    // Static decorative circular maze lines for title backdrop
+    this.titleMazeSeed = this._buildTitleMazeDecor();
+
+    this.resize();
+  }
+
+  resize() {
+    const vv = window.visualViewport;
+    const w = Math.max(1, Math.round(vv ? vv.width : window.innerWidth));
+    const h = Math.max(1, Math.round(vv ? vv.height : window.innerHeight));
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+    this.dpr = dpr;
+    this.viewW = w;
+    this.viewH = h;
+    this.canvas.style.width = `${w}px`;
+    this.canvas.style.height = `${h}px`;
+    this.canvas.width = Math.round(w * dpr);
+    this.canvas.height = Math.round(h * dpr);
+  }
+
+  syncViewport() {
+    const vv = window.visualViewport;
+    const w = Math.max(1, Math.round(vv ? vv.width : window.innerWidth));
+    const h = Math.max(1, Math.round(vv ? vv.height : window.innerHeight));
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    if (w !== this.viewW || h !== this.viewH || dpr !== this.dpr) {
+      this.resize();
+    }
+  }
+
+  clearRoundVfx() {
+    this.smokePuffs = [];
+    this.shards = [];
+    this.scorches = [];
+  }
+
+  screenToMaze(sx, sy) {
+    const r = this.mazeRect;
+    return {
+      x: (sx - r.x) / (r.scale || 1),
+      y: (sy - r.y) / (r.scale || 1),
+    };
+  }
+
+  handleEvents(events, sound) {
+    if (!events || events.length === 0) return;
+    for (const ev of events) {
+      switch (ev.type) {
+        case 'round_start':
+          this.clearRoundVfx();
+          break;
+        case 'shoot':
+          sound?.playShoot();
+          break;
+        case 'bounce':
+          sound?.playBounce();
+          break;
+        case 'shoot_gatling':
+          sound?.playGatling();
+          break;
+        case 'shoot_laser':
+          sound?.playLaser();
+          break;
+        case 'shoot_missile':
+          sound?.playMissileLaunch();
+          this._spawnSmokeBurst(ev.x, ev.y, 5, 'rgba(90,90,90,0.4)', 16);
+          break;
+        case 'shoot_frag':
+          sound?.playFragLaunch();
+          break;
+        case 'powerup_spawn':
+          sound?.playPowerupSpawn();
+          this._spawnPurpleSpawnSmoke(ev.x, ev.y);
+          break;
+        case 'powerup_pickup':
+          sound?.playPowerupPickup();
+          break;
+        case 'missile_smoke': {
+          const pc = PLAYER_COLORS[ev.colorIdx % PLAYER_COLORS.length];
+          this.smokePuffs.push({
+            x: ev.x + (Math.random() - 0.5) * 3,
+            y: ev.y + (Math.random() - 0.5) * 3,
+            vx: (Math.random() - 0.5) * 14,
+            vy: (Math.random() - 0.5) * 14,
+            r: 4,
+            maxR: 13 + Math.random() * 6,
+            color: Math.random() < 0.25 ? pc.main : '#777777',
+            alpha: 0.36,
+            ttl: 0.55 + Math.random() * 0.25,
+            maxTtl: 0.8,
+          });
+          break;
+        }
+        case 'missile_explode':
+          sound?.playExplosion(false);
+          this._spawnSmokeBurst(ev.x, ev.y, 9, '#333333', 28);
+          break;
+        case 'frag_explode':
+          sound?.playExplosion(false);
+          this._spawnSmokeBurst(ev.x, ev.y, 11, '#2a2a2a', 32);
+          break;
+        case 'tank_explode':
+          sound?.playExplosion(true);
+          this._spawnTankExplosion(ev.x, ev.y, ev.colorIdx);
+          break;
+        case 'score':
+          sound?.playScore();
+          this._spawnHudScoreSparks(ev.playerId);
+          break;
+        default:
+          break;
+      }
+    }
+  }
+
+  _spawnPurpleSpawnSmoke(x, y) {
+    for (let i = 0; i < 8; i++) {
+      const ang = (i / 8) * Math.PI * 2 + Math.random() * 0.4;
+      const dist = 4 + Math.random() * 10;
+      this.smokePuffs.push({
+        x: x + Math.cos(ang) * dist,
+        y: y + Math.sin(ang) * dist,
+        vx: Math.cos(ang) * (10 + Math.random() * 14),
+        vy: Math.sin(ang) * (10 + Math.random() * 14),
+        r: 7,
+        maxR: 18 + Math.random() * 8,
+        color: '#7a4b9c',
+        alpha: 0.34,
+        ttl: 0.65,
+        maxTtl: 0.65,
+      });
+    }
+  }
+
+  _spawnSmokeBurst(x, y, count, color, spread) {
+    for (let i = 0; i < count; i++) {
+      const ang = Math.random() * Math.PI * 2;
+      const dist = Math.random() * spread * 0.45;
+      this.smokePuffs.push({
+        x: x + Math.cos(ang) * dist,
+        y: y + Math.sin(ang) * dist,
+        vx: Math.cos(ang) * (12 + Math.random() * spread),
+        vy: Math.sin(ang) * (12 + Math.random() * spread),
+        r: 6 + Math.random() * 6,
+        maxR: 18 + Math.random() * 16,
+        color,
+        alpha: 0.48,
+        ttl: 0.75 + Math.random() * 0.4,
+        maxTtl: 1.15,
+      });
+    }
+  }
+
+  _spawnTankExplosion(x, y, colorIdx) {
+    const pc = PLAYER_COLORS[colorIdx % PLAYER_COLORS.length];
+    this.scorches.push({ x, y, r: 16 });
+
+    // Classic AZ overlapping dark grey/black smoke circles
+    for (let i = 0; i < 12; i++) {
+      const ang = Math.random() * Math.PI * 2;
+      const spd = 8 + Math.random() * 34;
+      this.smokePuffs.push({
+        x: x + (Math.random() - 0.5) * 14,
+        y: y + (Math.random() - 0.5) * 14,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd,
+        r: 9 + Math.random() * 7,
+        maxR: 22 + Math.random() * 16,
+        color: i % 3 === 0 ? '#111111' : '#3a3a3a',
+        alpha: 0.55,
+        ttl: 0.9 + Math.random() * 0.55,
+        maxTtl: 1.45,
+      });
+    }
+
+    // Tank-colored triangular hull shards flying outward with dotted smoke trails
+    for (let i = 0; i < 9; i++) {
+      const ang = (i / 9) * Math.PI * 2 + (Math.random() - 0.5) * 0.45;
+      const spd = 70 + Math.random() * 115;
+      this.shards.push({
+        x,
+        y,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd,
+        rot: Math.random() * Math.PI * 2,
+        vrot: (Math.random() - 0.5) * 14,
+        size: 5 + Math.random() * 5,
+        color: i % 3 === 0 ? '#222222' : pc.main,
+        ttl: 0.75 + Math.random() * 0.35,
+        maxTtl: 1.1,
+        trailTimer: 0,
+      });
+    }
+  }
+
+  _spawnHudScoreSparks(playerId) {
+    const particles = [];
+    for (let i = 0; i < 12; i++) {
+      const ang = Math.random() * Math.PI * 2;
+      const spd = 25 + Math.random() * 75;
+      particles.push({
+        ox: (Math.random() - 0.5) * 10,
+        oy: (Math.random() - 0.5) * 10,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd,
+        r: i < 5 ? 8 + Math.random() * 6 : 2.5 + Math.random() * 2,
+        isSmoke: i < 5,
+        color: i < 5 ? '#444444' : '#222222',
+        ttl: 0.55 + Math.random() * 0.25,
+        maxTtl: 0.8,
+      });
+    }
+    this.hudSparks.push({ playerId, particles });
+  }
+
+  updateVfx(dt) {
+    for (let i = this.smokePuffs.length - 1; i >= 0; i--) {
+      const s = this.smokePuffs[i];
+      s.ttl -= dt;
+      if (s.ttl <= 0) {
+        this.smokePuffs.splice(i, 1);
+        continue;
+      }
+      s.x += s.vx * dt;
+      s.y += s.vy * dt;
+      s.vx *= 0.94;
+      s.vy *= 0.94;
+      const p = 1 - s.ttl / s.maxTtl;
+      s.curR = s.r + (s.maxR - s.r) * Math.min(1, p * 1.4);
+    }
+
+    for (let i = this.shards.length - 1; i >= 0; i--) {
+      const sh = this.shards[i];
+      sh.ttl -= dt;
+      if (sh.ttl <= 0) {
+        this.shards.splice(i, 1);
+        continue;
+      }
+      sh.x += sh.vx * dt;
+      sh.y += sh.vy * dt;
+      sh.vx *= 0.95;
+      sh.vy *= 0.95;
+      sh.rot += sh.vrot * dt;
+      sh.trailTimer -= dt;
+      if (sh.trailTimer <= 0) {
+        sh.trailTimer = 0.04;
+        this.smokePuffs.push({
+          x: sh.x,
+          y: sh.y,
+          vx: 0,
+          vy: 0,
+          r: 2.2,
+          maxR: 4.5,
+          color: '#666666',
+          alpha: 0.4,
+          ttl: 0.35,
+          maxTtl: 0.35,
+        });
+      }
+    }
+
+    for (let i = this.hudSparks.length - 1; i >= 0; i--) {
+      const group = this.hudSparks[i];
+      for (let j = group.particles.length - 1; j >= 0; j--) {
+        const p = group.particles[j];
+        p.ttl -= dt;
+        if (p.ttl <= 0) {
+          group.particles.splice(j, 1);
+        } else {
+          p.ox += p.vx * dt;
+          p.oy += p.vy * dt;
+          p.vx *= 0.93;
+          p.vy *= 0.93;
+        }
+      }
+      if (group.particles.length === 0) this.hudSparks.splice(i, 1);
+    }
+  }
+
+  /**
+   * Renders Title / Lobby backdrop (AZ v2.1 circular maze + bold tank silhouette)
+   */
+  renderTitleBackdrop(faded = false) {
+    this.syncViewport();
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.scale(this.dpr, this.dpr);
+    ctx.fillStyle = COLORS.stageBg;
+    ctx.fillRect(0, 0, this.viewW, this.viewH);
+
+    const isShortLandscape = this.viewW > this.viewH && this.viewH <= 520;
+    const cx = this.viewW * 0.5;
+    const cy = this.viewH * (faded ? 0.45 : (isShortLandscape ? 0.28 : 0.38));
+    const scale = Math.min(this.viewW / 820, this.viewH / (isShortLandscape ? 720 : 640), 1.25);
+
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.scale(scale, scale);
+    if (faded) ctx.globalAlpha = 0.28;
+
+    // Circular maze background graphic
+    ctx.save();
+    ctx.strokeStyle = '#dddddd';
+    ctx.lineWidth = 3.5;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.arc(0, -18, 170, 0, Math.PI * 2);
+    ctx.clip();
+    for (const seg of this.titleMazeSeed) {
+      ctx.beginPath();
+      ctx.moveTo(seg.x1, seg.y1);
+      ctx.lineTo(seg.x2, seg.y2);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    // Jagged dark ground mound
+    ctx.fillStyle = '#111111';
+    ctx.beginPath();
+    ctx.moveTo(-310, 128);
+    ctx.lineTo(-220, 102);
+    ctx.lineTo(-140, 88);
+    ctx.lineTo(-70, 74);
+    ctx.lineTo(30, 82);
+    ctx.lineTo(135, 76);
+    ctx.lineTo(240, 102);
+    ctx.lineTo(320, 134);
+    ctx.lineTo(210, 152);
+    ctx.lineTo(105, 138);
+    ctx.lineTo(15, 162);
+    ctx.lineTo(-95, 134);
+    ctx.lineTo(-195, 148);
+    ctx.closePath();
+    ctx.fill();
+
+    // Iconic AZ v2.1 Hero Tank illustration (angled 3/4 view)
+    ctx.save();
+    ctx.translate(-10, 10);
+
+    // Lower hull & tracks
+    ctx.fillStyle = '#111111';
+    ctx.strokeStyle = '#111111';
+    ctx.lineWidth = 4;
+    ctx.lineJoin = 'round';
+
+    // Track silhouette
+    ctx.beginPath();
+    ctx.moveTo(-145, 74);
+    ctx.lineTo(-162, 42);
+    ctx.lineTo(-140, 14);
+    ctx.lineTo(128, 10);
+    ctx.lineTo(154, 34);
+    ctx.lineTo(138, 74);
+    ctx.closePath();
+    ctx.fill();
+
+    // Track white inner rim & road wheels
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 4;
+    for (let i = 0; i < 5; i++) {
+      const wx = -112 + i * 54;
+      ctx.beginPath();
+      ctx.ellipse(wx, 50, 17, 15, -0.1, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.fillStyle = '#555555';
+      ctx.fill();
+    }
+
+    // Upper armored hull
+    const hullGrad = ctx.createLinearGradient(0, -18, 0, 38);
+    hullGrad.addColorStop(0, '#f0f0f0');
+    hullGrad.addColorStop(0.55, '#999999');
+    hullGrad.addColorStop(1, '#333333');
+    ctx.fillStyle = hullGrad;
+    ctx.strokeStyle = '#111111';
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.moveTo(-148, 22);
+    ctx.lineTo(-105, -14);
+    ctx.lineTo(112, -16);
+    ctx.lineTo(160, 16);
+    ctx.lineTo(138, 34);
+    ctx.lineTo(-132, 34);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Turret dome
+    const turretGrad = ctx.createLinearGradient(-40, -90, 60, -10);
+    turretGrad.addColorStop(0, '#ffffff');
+    turretGrad.addColorStop(0.45, '#b8b8b8');
+    turretGrad.addColorStop(1, '#3d3d3d');
+    ctx.fillStyle = turretGrad;
+    ctx.beginPath();
+    ctx.moveTo(-88, -10);
+    ctx.quadraticCurveTo(-78, -74, -8, -78);
+    ctx.quadraticCurveTo(64, -76, 76, -12);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Cannon barrel extending upper-right
+    ctx.save();
+    ctx.translate(42, -52);
+    ctx.rotate(-0.26);
+    const barGrad = ctx.createLinearGradient(0, -16, 0, 16);
+    barGrad.addColorStop(0, '#ffffff');
+    barGrad.addColorStop(0.5, '#999999');
+    barGrad.addColorStop(1, '#222222');
+    ctx.fillStyle = barGrad;
+    ctx.beginPath();
+    ctx.roundRect(0, -13, 130, 26, 4);
+    ctx.fill();
+    ctx.stroke();
+    // Muzzle tip
+    ctx.fillStyle = '#333333';
+    ctx.beginPath();
+    ctx.ellipse(130, 0, 8, 15, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+
+    ctx.restore();
+    ctx.restore();
+    ctx.restore();
+  }
+
+  /**
+   * Renders the authentic AZ v2.1 Local 2P / 3P Ready Screen with 3D keycaps & mouse
+   */
+  renderLocalReadyScreen(modeCount, readyState) {
+    this.renderTitleBackdrop(true);
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.scale(this.dpr, this.dpr);
+
+    const cx = this.viewW * 0.5;
+    const cy = this.viewH * 0.48;
+    const scale = Math.min(this.viewW / (modeCount === 3 ? 860 : 620), this.viewH / 540, 1.15);
+
+    ctx.translate(cx, cy);
+    ctx.scale(scale, scale);
+
+    const spacing = modeCount === 3 ? 250 : 250;
+    const startX = modeCount === 3 ? -spacing : -spacing * 0.5;
+
+    // Player 1: ESDF + Q (Red when ready)
+    this._drawKeyCluster(ctx, startX, 0, {
+      title: 'Player 1',
+      prompt: readyState[0] ? 'READY!' : 'Press Q',
+      keys: { up: 'E', left: 'S', down: 'D', right: 'F', fire: 'Q' },
+      active: readyState[0],
+      color: PLAYER_COLORS[0],
+    });
+
+    // Player 2: Arrows + M (Green when ready)
+    this._drawKeyCluster(ctx, startX + spacing, 0, {
+      title: 'Player 2',
+      prompt: readyState[1] ? 'READY!' : 'Press M',
+      keys: { up: '▲', left: '◄', down: '▼', right: '►', fire: 'M' },
+      active: readyState[1],
+      color: PLAYER_COLORS[1],
+    });
+
+    // Player 3: Blue Mouse (if 3P)
+    if (modeCount === 3) {
+      this._drawMouseCluster(ctx, startX + spacing * 2, 0, {
+        title: 'Player 3',
+        prompt: readyState[2] ? 'READY!' : 'Press left',
+        active: readyState[2],
+        color: PLAYER_COLORS[2],
+      });
+    }
+
+    ctx.restore();
+  }
+
+  _drawKeyCluster(ctx, x, y, opts) {
+    ctx.save();
+    ctx.translate(x, y);
+
+    ctx.fillStyle = '#111111';
+    ctx.font = 'bold 20px "Segoe UI", Arial, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(opts.title, 0, -68);
+
+    const fillMain = opts.active ? opts.color.main : '#c8c8c8';
+    const fillSide = opts.active ? opts.color.dark : '#7a7a7a';
+
+    // Fire keycap on the left
+    this._drawKeycap(ctx, -78, -8, 32, 32, opts.keys.fire, fillMain, fillSide);
+    // Movement cluster
+    this._drawKeycap(ctx, 8, -26, 36, 32, opts.keys.up, fillMain, fillSide);
+    this._drawKeycap(ctx, -28, 12, 36, 32, opts.keys.left, fillMain, fillSide);
+    this._drawKeycap(ctx, 10, 12, 36, 32, opts.keys.down, fillMain, fillSide);
+    this._drawKeycap(ctx, 48, 12, 36, 32, opts.keys.right, fillMain, fillSide);
+
+    ctx.fillStyle = opts.active ? opts.color.dark : '#111111';
+    ctx.font = 'bold 19px "Segoe UI", Arial, sans-serif';
+    ctx.fillText(opts.prompt, 0, 78);
+
+    ctx.restore();
+  }
+
+  _drawKeycap(ctx, x, y, w, h, label, topColor, sideColor) {
+    ctx.save();
+    ctx.translate(x, y);
+    // 3D base
+    ctx.fillStyle = sideColor;
+    ctx.strokeStyle = '#111111';
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.roundRect(-w / 2, -h / 2 + 5, w, h, 5);
+    ctx.fill();
+    ctx.stroke();
+
+    // Top face
+    ctx.fillStyle = topColor;
+    ctx.beginPath();
+    ctx.roundRect(-w / 2, -h / 2, w, h - 3, 5);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#111111';
+    ctx.font = 'bold 15px Arial, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label, 0, -1);
+    ctx.restore();
+  }
+
+  _drawMouseCluster(ctx, x, y, opts) {
+    ctx.save();
+    ctx.translate(x, y);
+
+    ctx.fillStyle = '#111111';
+    ctx.font = 'bold 20px "Segoe UI", Arial, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(opts.title, 0, -68);
+
+    const fillMain = opts.active ? opts.color.main : '#b8b8b8';
+    const fillDark = opts.active ? opts.color.dark : '#7a7a7a';
+
+    // Mouse cord
+    ctx.strokeStyle = '#111111';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(-42, 4);
+    ctx.bezierCurveTo(-68, 22, -78, -14, -104, 16);
+    ctx.stroke();
+
+    // Mouse body
+    ctx.fillStyle = fillMain;
+    ctx.strokeStyle = '#111111';
+    ctx.lineWidth = 2.8;
+    ctx.beginPath();
+    ctx.ellipse(8, 2, 50, 29, -0.08, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Left mouse button highlighted
+    ctx.fillStyle = fillDark;
+    ctx.beginPath();
+    ctx.ellipse(-18, -11, 18, 10, -0.25, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = opts.active ? opts.color.dark : '#111111';
+    ctx.font = 'bold 19px "Segoe UI", Arial, sans-serif';
+    ctx.fillText(opts.prompt, 0, 78);
+
+    ctx.restore();
+  }
+
+  /**
+   * Renders the full active AZ v2.1 gameplay frame: Maze, Power-ups, Tanks, Projectiles, VFX, HUD, Crosshair & Mobile Joystick
+   */
+  renderGame(maze, snapshot, opts = {}) {
+    this.syncViewport();
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.scale(this.dpr, this.dpr);
+
+    // Pure white outer stage (exact AZ v2.1)
+    ctx.fillStyle = COLORS.stageBg;
+    ctx.fillRect(0, 0, this.viewW, this.viewH);
+
+    if (!maze || !snapshot) {
+      ctx.restore();
+      return;
+    }
+
+    const isMobile = !!opts.isMobile;
+    const isPortrait = this.viewH > this.viewW;
+    const isCompactLandscape = isMobile && !isPortrait && this.viewH <= 540;
+
+    const topPad = isCompactLandscape ? 38 : 48;
+    const hudHeight = isCompactLandscape
+      ? 56
+      : isMobile
+        ? (isPortrait ? Math.max(150, Math.round(this.viewH * 0.22)) : 84)
+        : 112;
+    const leftPad = isCompactLandscape ? 24 : (isMobile ? 12 : 28);
+    const rightPad = isCompactLandscape ? 106 : (isMobile ? 12 : 28);
+    const availW = Math.max(120, this.viewW - leftPad - rightPad);
+    const availH = Math.max(100, this.viewH - topPad - hudHeight - 8);
+
+    const scale = Math.min(availW / maze.width, availH / maze.height);
+    const drawW = maze.width * scale;
+    const drawH = maze.height * scale;
+    const offsetX = Math.round(leftPad + (availW - drawW) * 0.5);
+    // In mobile portrait, place maze higher so bottom area stays open for thumb steering + fire button
+    const offsetY = isMobile && isPortrait
+      ? Math.round(topPad + Math.min(24, (availH - drawH) * 0.22))
+      : Math.round(topPad + (availH - drawH) * 0.5);
+
+    this.mazeRect = { x: offsetX, y: offsetY, w: drawW, h: drawH, scale };
+
+    // === MAZE WORLD SPACE ===
+    ctx.save();
+    ctx.translate(offsetX, offsetY);
+    ctx.scale(scale, scale);
+
+    // Maze floor
+    ctx.fillStyle = COLORS.mazeFloor;
+    ctx.fillRect(0, 0, maze.width, maze.height);
+
+    // Floor scorches from destroyed tanks
+    for (const sc of this.scorches) {
+      ctx.save();
+      const grad = ctx.createRadialGradient(sc.x, sc.y, 1, sc.x, sc.y, sc.r);
+      grad.addColorStop(0, 'rgba(30,30,30,0.38)');
+      grad.addColorStop(1, 'rgba(30,30,30,0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(sc.x, sc.y, sc.r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // Power-up cubes
+    const puSize = maze.cellSize * POWERUP_SIZE_RATIO;
+    for (const pu of snapshot.powerups) {
+      this._drawPowerupCube(ctx, pu, puSize);
+    }
+
+    // Laser aiming sightlines (continuous thin dashed line in tank color, 2 bounces)
+    for (const tank of snapshot.tanks) {
+      if (tank.alive && tank.weapon === 'laser') {
+        const halfLen = maze.cellSize * TANK_LENGTH_RATIO * 0.5;
+        const mx = tank.x + Math.cos(tank.angle) * (halfLen + maze.cellSize * 0.13);
+        const my = tank.y + Math.sin(tank.angle) * (halfLen + maze.cellSize * 0.13);
+        const pts = traceLaserRay(
+          mx,
+          my,
+          tank.angle,
+          maze,
+          LASER_PREVIEW_BOUNCES,
+          LASER_MAX_LENGTH_CELLS * 0.5 * maze.cellSize
+        );
+        this._drawLaserSight(ctx, pts, PLAYER_COLORS[tank.colorIdx % PLAYER_COLORS.length].main);
+      }
+    }
+
+    // Fired active Laser beams (instant blazing tank-colored beam across 7-8 bounces)
+    for (const beam of snapshot.lasers) {
+      this._drawLaserBeam(ctx, beam);
+    }
+
+    // Smoke puffs (purple spawn clouds, missile exhaust, explosion smoke)
+    for (const s of this.smokePuffs) {
+      const a = Math.max(0, (s.ttl / s.maxTtl) * s.alpha);
+      ctx.save();
+      ctx.globalAlpha = a;
+      ctx.fillStyle = s.color;
+      ctx.beginPath();
+      ctx.arc(s.x, s.y, s.curR || s.r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // Top-down tanks
+    const tankLen = maze.cellSize * TANK_LENGTH_RATIO;
+    const tankWid = maze.cellSize * TANK_WIDTH_RATIO;
+    for (const tank of snapshot.tanks) {
+      if (!tank.alive) continue;
+      const isMe = opts.localPlayerId && tank.id === opts.localPlayerId;
+      this._drawTopDownTank(ctx, tank, tankLen, tankWid, isMe);
+    }
+
+    // Bullets (normal, gatling, frag_bomb, shrapnel triangles)
+    for (const b of snapshot.bullets) {
+      this._drawBullet(ctx, b);
+    }
+
+    // Homing Missiles
+    for (const m of snapshot.missiles) {
+      this._drawHomingMissile(ctx, m, maze.cellSize);
+    }
+
+    // Flying hull shards from explosions
+    for (const sh of this.shards) {
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, sh.ttl / sh.maxTtl);
+      ctx.translate(sh.x, sh.y);
+      ctx.rotate(sh.rot);
+      ctx.fillStyle = sh.color;
+      ctx.strokeStyle = '#111111';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(sh.size, 0);
+      ctx.lineTo(-sh.size * 0.7, -sh.size * 0.65);
+      ctx.lineTo(-sh.size * 0.4, sh.size * 0.75);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Maze walls (#4D4D4D with rounded caps, rendered crisp on top of floor/edges)
+    ctx.strokeStyle = COLORS.mazeWall;
+    ctx.lineWidth = maze.wallThickness;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    for (const seg of maze.segments) {
+      ctx.moveTo(seg.x1, seg.y1);
+      ctx.lineTo(seg.x2, seg.y2);
+    }
+    ctx.stroke();
+
+    // Signature AZ v2.1 outer thin black border frame with thin white gap
+    const gap = maze.wallThickness * 0.5 + Math.max(2.2, 2.5 / scale);
+    ctx.strokeStyle = COLORS.mazeOuterBorder;
+    ctx.lineWidth = Math.max(1.2, 1.4 / scale);
+    ctx.strokeRect(-gap, -gap, maze.width + gap * 2, maze.height + gap * 2);
+
+    ctx.restore(); // end maze world space
+
+    // === BOTTOM HUD (Side-view stylized AZ tanks + scores) ===
+    const hudY = isCompactLandscape
+      ? Math.min(this.viewH - 26, offsetY + drawH + 26)
+      : Math.min(this.viewH - 42, offsetY + drawH + (isMobile && isPortrait ? 38 : 48));
+    this._drawBottomHud(ctx, snapshot, hudY, {
+      ...opts,
+      isCompactLandscape,
+      hudAreaLeft: leftPad,
+      hudAreaWidth: availW,
+    });
+
+    // === LOCAL 3P MOUSE CROSSHAIR (+ and trailing o) ===
+    if (opts.mouseCrosshair && opts.mouseCrosshair.visible) {
+      const mx = opts.mouseCrosshair.x;
+      const my = opts.mouseCrosshair.y;
+      this.trailMouseX += (mx - this.trailMouseX) * 0.24;
+      this.trailMouseY += (my - this.trailMouseY) * 0.24;
+
+      ctx.save();
+      ctx.strokeStyle = '#111111';
+      ctx.lineWidth = 1.4;
+      // Thin + crosshair
+      ctx.beginPath();
+      ctx.moveTo(mx - 10, my);
+      ctx.lineTo(mx + 10, my);
+      ctx.moveTo(mx, my - 10);
+      ctx.lineTo(mx, my + 10);
+      ctx.stroke();
+
+      // Trailing hollow o circle
+      ctx.beginPath();
+      ctx.arc(this.trailMouseX, this.trailMouseY, 5.5, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // === MOBILE FLOATING JOYSTICK VISUAL ===
+    if (opts.touchJoystick && opts.touchJoystick.active) {
+      this._drawTouchJoystick(ctx, opts.touchJoystick, opts.myColorIdx || 0);
+    }
+
+    ctx.restore();
+  }
+
+  _drawPowerupCube(ctx, pu, size) {
+    // Pop-in animation on newly spawned cube
+    let pop = 1;
+    if (pu.age < 0.25) {
+      const t = pu.age / 0.25;
+      pop = t < 0.7 ? (t / 0.7) * 1.15 : 1.15 - ((t - 0.7) / 0.3) * 0.15;
+    }
+
+    ctx.save();
+    ctx.translate(pu.x, pu.y);
+    ctx.rotate(pu.angle);
+    ctx.scale(pop, pop);
+
+    const h = size * 0.5;
+    // Outer dark bevel
+    ctx.fillStyle = COLORS.powerupOuter;
+    ctx.fillRect(-h, -h, size, size);
+    // Mid bevel
+    const b1 = size * 0.08;
+    ctx.fillStyle = COLORS.powerupMid;
+    ctx.fillRect(-h + b1, -h + b1, size - b1 * 2, size - b1 * 2);
+    // Inner face
+    const b2 = size * 0.18;
+    ctx.fillStyle = COLORS.powerupInner;
+    ctx.fillRect(-h + b2, -h + b2, size - b2 * 2, size - b2 * 2);
+
+    // Crisp dark centered icon
+    ctx.fillStyle = COLORS.powerupIcon;
+    ctx.strokeStyle = COLORS.powerupIcon;
+
+    if (pu.type === 'missile') {
+      // Pointed finned missile silhouette
+      const s = size * 0.28;
+      ctx.beginPath();
+      ctx.moveTo(0, -s * 1.1);
+      ctx.lineTo(s * 0.36, -s * 0.15);
+      ctx.lineTo(s * 0.72, s * 0.85);
+      ctx.lineTo(s * 0.24, s * 0.65);
+      ctx.lineTo(0, s * 0.92);
+      ctx.lineTo(-s * 0.24, s * 0.65);
+      ctx.lineTo(-s * 0.72, s * 0.85);
+      ctx.lineTo(-s * 0.36, -s * 0.15);
+      ctx.closePath();
+      ctx.fill();
+    } else if (pu.type === 'gatling') {
+      // 6 dots arranged in a circle (muzzle view of 6-barrel gatling!)
+      const ringR = size * 0.18;
+      const dotR = size * 0.055;
+      for (let i = 0; i < 6; i++) {
+        const a = (i / 6) * Math.PI * 2;
+        ctx.beginPath();
+        ctx.arc(Math.cos(a) * ringR, Math.sin(a) * ringR, dotR, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else if (pu.type === 'laser') {
+      // Sharp zig-zag lightning bolt (S/Z reflection shape)
+      const s = size * 0.26;
+      ctx.lineWidth = Math.max(1.8, size * 0.09);
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'miter';
+      ctx.beginPath();
+      ctx.moveTo(-s * 0.45, -s * 0.95);
+      ctx.lineTo(s * 0.48, -s * 0.18);
+      ctx.lineTo(-s * 0.38, s * 0.22);
+      ctx.lineTo(s * 0.45, s * 0.95);
+      ctx.stroke();
+    } else if (pu.type === 'frag') {
+      // 6-pointed spiky starburst
+      const outerR = size * 0.32;
+      const innerR = size * 0.11;
+      ctx.beginPath();
+      for (let i = 0; i < 12; i++) {
+        const a = (i / 12) * Math.PI * 2 - Math.PI / 2;
+        const r = i % 2 === 0 ? outerR : innerR;
+        const px = Math.cos(a) * r;
+        const py = Math.sin(a) * r;
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    ctx.restore();
+  }
+
+  _drawTopDownTank(ctx, tank, len, wid, isMe) {
+    const pc = PLAYER_COLORS[tank.colorIdx % PLAYER_COLORS.length];
+    const hl = len * 0.5;
+    const hw = wid * 0.5;
+
+    ctx.save();
+    ctx.translate(tank.x, tank.y);
+
+    // Subtle pulsing indicator ring for your own tank in online mode
+    if (isMe) {
+      ctx.save();
+      ctx.strokeStyle = pc.main;
+      ctx.globalAlpha = 0.28;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(0, 0, hl * 1.42, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    ctx.rotate(tank.angle);
+
+    // Left & right tread strips
+    const treadH = wid * 0.2;
+    ctx.fillStyle = pc.dark;
+    ctx.strokeStyle = '#111111';
+    ctx.lineWidth = Math.max(1.2, wid * 0.06);
+    ctx.fillRect(-hl, -hw, len, treadH);
+    ctx.strokeRect(-hl, -hw, len, treadH);
+    ctx.fillRect(-hl, hw - treadH, len, treadH);
+    ctx.strokeRect(-hl, hw - treadH, len, treadH);
+
+    // Main armored hull body
+    ctx.fillStyle = pc.main;
+    ctx.fillRect(-hl * 0.94, -hw + treadH * 0.75, len * 0.94, wid - treadH * 1.5);
+    ctx.strokeRect(-hl * 0.94, -hw + treadH * 0.75, len * 0.94, wid - treadH * 1.5);
+
+    // Weapon barrel / launcher attachment
+    if (tank.weapon === 'missile') {
+      // Twin metallic prongs
+      const prongY = wid * 0.14;
+      ctx.fillStyle = '#555555';
+      ctx.fillRect(hl * 0.15, -prongY - 2, hl * 0.95, 3);
+      ctx.fillRect(hl * 0.15, prongY - 1, hl * 0.95, 3);
+      // Loaded tank-colored pointed missile between prongs
+      if (tank.weaponLoaded) {
+        ctx.fillStyle = pc.main;
+        ctx.strokeStyle = '#111111';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.moveTo(hl * 1.45, 0);
+        ctx.lineTo(hl * 0.55, -wid * 0.18);
+        ctx.lineTo(hl * 0.7, 0);
+        ctx.lineTo(hl * 0.55, wid * 0.18);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      }
+    } else if (tank.weapon === 'gatling') {
+      // Thick multi-barrel rotary gun
+      ctx.fillStyle = pc.dark;
+      ctx.fillRect(hl * 0.15, -wid * 0.21, hl * 1.08, wid * 0.42);
+      ctx.strokeRect(hl * 0.15, -wid * 0.21, hl * 1.08, wid * 0.42);
+      // Barrel grooves
+      ctx.strokeStyle = '#111111';
+      ctx.lineWidth = 1;
+      for (const gy of [-wid * 0.08, 0, wid * 0.08]) {
+        ctx.beginPath();
+        ctx.moveTo(hl * 0.35, gy);
+        ctx.lineTo(hl * 1.22, gy);
+        ctx.stroke();
+      }
+    } else if (tank.weapon === 'laser') {
+      // Short flared parabolic dish/cone emitter (exact AZ v2.1!)
+      ctx.fillStyle = pc.main;
+      ctx.strokeStyle = '#111111';
+      ctx.lineWidth = Math.max(1.2, wid * 0.06);
+      ctx.beginPath();
+      ctx.moveTo(hl * 0.25, -wid * 0.08);
+      ctx.lineTo(hl * 1.05, -wid * 0.34);
+      ctx.quadraticCurveTo(hl * 0.85, 0, hl * 1.05, wid * 0.34);
+      ctx.lineTo(hl * 0.25, wid * 0.08);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    } else if (tank.weapon === 'frag') {
+      // Short thick mortar cannon
+      ctx.fillStyle = '#333333';
+      ctx.strokeStyle = '#111111';
+      ctx.lineWidth = Math.max(1.2, wid * 0.06);
+      ctx.fillRect(hl * 0.18, -wid * 0.24, hl * 0.92, wid * 0.48);
+      ctx.strokeRect(hl * 0.18, -wid * 0.24, hl * 0.92, wid * 0.48);
+    } else {
+      // Classic normal rectangular barrel
+      ctx.fillStyle = pc.main;
+      ctx.strokeStyle = '#111111';
+      ctx.lineWidth = Math.max(1.2, wid * 0.06);
+      ctx.fillRect(hl * 0.15, -wid * 0.13, hl * 1.08, wid * 0.26);
+      ctx.strokeRect(hl * 0.15, -wid * 0.13, hl * 1.08, wid * 0.26);
+    }
+
+    // Centered circular turret dome with subtle 3D highlight
+    const turR = wid * 0.34;
+    const turGrad = ctx.createRadialGradient(-turR * 0.3, -turR * 0.3, turR * 0.1, 0, 0, turR);
+    turGrad.addColorStop(0, pc.light);
+    turGrad.addColorStop(0.65, pc.main);
+    turGrad.addColorStop(1, pc.dark);
+    ctx.fillStyle = turGrad;
+    ctx.strokeStyle = '#111111';
+    ctx.lineWidth = Math.max(1.2, wid * 0.06);
+    ctx.beginPath();
+    ctx.arc(0, 0, turR, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
+  _drawBullet(ctx, b) {
+    ctx.save();
+    if (b.kind === 'shrapnel') {
+      // Tiny black triangular shrapnel shards (verified in AZ v2.1 screenshot!)
+      const ang = Math.atan2(b.vy || 0, b.vx || 1) + (b.age || 0) * 14;
+      const s = Math.max(3.2, b.radius * 1.6);
+      ctx.translate(b.x, b.y);
+      ctx.rotate(ang);
+      ctx.fillStyle = '#111111';
+      ctx.beginPath();
+      ctx.moveTo(s, 0);
+      ctx.lineTo(-s * 0.7, -s * 0.65);
+      ctx.lineTo(-s * 0.55, s * 0.7);
+      ctx.closePath();
+      ctx.fill();
+    } else if (b.kind === 'frag_bomb') {
+      // Large solid black sphere (~2x normal bullet) with subtle warning flash near detonation
+      ctx.fillStyle = '#111111';
+      ctx.beginPath();
+      ctx.arc(b.x, b.y, b.radius, 0, Math.PI * 2);
+      ctx.fill();
+      if (Math.sin((b.age || 0) * 18) > 0.3) {
+        ctx.fillStyle = '#e53935';
+        ctx.beginPath();
+        ctx.arc(b.x, b.y, b.radius * 0.35, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else {
+      // Standard cannonball or tiny gatling pellet
+      ctx.fillStyle = COLORS.bullet;
+      ctx.beginPath();
+      ctx.arc(b.x, b.y, b.radius, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  _drawHomingMissile(ctx, m, cellSize) {
+    const pc = PLAYER_COLORS[m.colorIdx % PLAYER_COLORS.length];
+    const s = cellSize * 0.13;
+    ctx.save();
+    ctx.translate(m.x, m.y);
+    ctx.rotate(m.angle);
+
+    // Finned tank-colored pointed missile (matches step_163 screenshot!)
+    ctx.fillStyle = pc.main;
+    ctx.strokeStyle = '#111111';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(s * 1.3, 0);
+    ctx.lineTo(s * 0.2, -s * 0.42);
+    ctx.lineTo(-s * 0.85, -s * 0.82);
+    ctx.lineTo(-s * 0.52, -s * 0.28);
+    ctx.lineTo(-s * 0.95, 0);
+    ctx.lineTo(-s * 0.52, s * 0.28);
+    ctx.lineTo(-s * 0.85, s * 0.82);
+    ctx.lineTo(s * 0.2, s * 0.42);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
+  _drawLaserSight(ctx, points, color) {
+    if (!points || points.length < 2) return;
+    ctx.save();
+    ctx.strokeStyle = color;
+    ctx.globalAlpha = 0.55;
+    ctx.lineWidth = 1.8;
+    ctx.setLineDash([6, 6]);
+    ctx.beginPath();
+    ctx.moveTo(points[0].x, points[0].y);
+    for (let i = 1; i < points.length; i++) {
+      ctx.lineTo(points[i].x, points[i].y);
+    }
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  _drawLaserBeam(ctx, beam) {
+    if (!beam.points || beam.points.length < 2) return;
+    const pc = PLAYER_COLORS[beam.colorIdx % PLAYER_COLORS.length];
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    // Outer colored glow
+    ctx.globalAlpha = beam.alpha * 0.45;
+    ctx.strokeStyle = pc.main;
+    ctx.lineWidth = 10;
+    ctx.beginPath();
+    ctx.moveTo(beam.points[0].x, beam.points[0].y);
+    for (let i = 1; i < beam.points.length; i++) {
+      ctx.lineTo(beam.points[i].x, beam.points[i].y);
+    }
+    ctx.stroke();
+
+    // Bright main beam
+    ctx.globalAlpha = beam.alpha;
+    ctx.strokeStyle = pc.main;
+    ctx.lineWidth = 4.6;
+    ctx.stroke();
+
+    // Hot white core
+    ctx.globalAlpha = beam.alpha * 0.85;
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 1.8;
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
+  /**
+   * Bottom HUD with iconic AZ v2.1 side-view tanks, live weapon attachments, scores & spark VFX
+   */
+  _drawBottomHud(ctx, snapshot, yCenter, opts) {
+    const players = snapshot.players || [];
+    if (players.length === 0) return;
+
+    const tankMap = new Map((snapshot.tanks || []).map((t) => [t.id, t]));
+    const count = players.length;
+    const isCompactLandscape = !!opts.isCompactLandscape;
+    const isNarrow = this.viewW < 600;
+    const hudScale = isCompactLandscape
+      ? Math.min(0.56, (opts.hudAreaWidth || this.viewW) / (count * 200))
+      : isNarrow
+        ? Math.min(0.68, this.viewW / (count * 175))
+        : Math.min(1.0, this.viewW / (count * 260));
+
+    // Align HUD cleanly inside usable area (avoiding mobile Fire button in both portrait & landscape)
+    const usableW = isCompactLandscape
+      ? (opts.hudAreaWidth || this.viewW - 130)
+      : opts.isMobile && this.viewW < 760
+        ? this.viewW - 108
+        : this.viewW - 96;
+    const leftStart = isCompactLandscape
+      ? (opts.hudAreaLeft || 24)
+      : opts.isMobile && this.viewW < 760
+        ? 22
+        : 48;
+    const slotW = usableW / count;
+
+    players.forEach((p, idx) => {
+      const tank = tankMap.get(p.id);
+      const weapon = tank ? tank.hudWeapon : 'normal';
+      const pc = PLAYER_COLORS[p.colorIdx % PLAYER_COLORS.length];
+
+      // Classic AZ v2.1 facing: last player faces left, others face right!
+      const faceLeft = count >= 2 && idx === count - 1;
+      const cx = leftStart + slotW * (idx + 0.5);
+
+      ctx.save();
+      ctx.translate(cx, yCenter);
+      ctx.scale(hudScale, hudScale);
+
+      const tankOffsetX = faceLeft ? 22 : -22;
+      const scoreOffsetX = faceLeft ? -56 : 56;
+
+      // Side-view stylized AZ tank illustration
+      this._drawSideViewTank(ctx, tankOffsetX, 0, pc, weapon, faceLeft);
+
+      // Bold black score digit
+      ctx.fillStyle = '#111111';
+      ctx.font = '900 30px "Segoe UI", Arial, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(String(p.score), scoreOffsetX, 4);
+
+      // Score increment smoke + spark VFX
+      for (const group of this.hudSparks) {
+        if (group.playerId !== p.id) continue;
+        for (const sp of group.particles) {
+          ctx.save();
+          ctx.globalAlpha = Math.max(0, sp.ttl / sp.maxTtl);
+          ctx.fillStyle = sp.color;
+          ctx.beginPath();
+          ctx.arc(scoreOffsetX + sp.ox, 4 + sp.oy, sp.r, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        }
+      }
+
+      // Compact player name below in Online mode
+      if (opts.showNames) {
+        const isMe = opts.localPlayerId && p.id === opts.localPlayerId;
+        ctx.fillStyle = isMe ? pc.dark : '#666666';
+        ctx.font = `${isMe ? '800' : '600'} 13px "Segoe UI", Arial, sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.fillText(isMe ? `${p.name} (Вы)` : p.name, 0, 32);
+      }
+
+      ctx.restore();
+    });
+  }
+
+  _drawSideViewTank(ctx, x, y, pc, weapon, faceLeft) {
+    ctx.save();
+    ctx.translate(x, y);
+    if (faceLeft) ctx.scale(-1, 1);
+
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = '#111111';
+    ctx.lineWidth = 2.4;
+
+    // Weapon behind/on top of turret
+    if (weapon === 'gatling') {
+      // Curved segmented ammo belt arcing above turret (verified in step_284!)
+      ctx.fillStyle = pc.main;
+      ctx.beginPath();
+      ctx.moveTo(-18, -6);
+      ctx.quadraticCurveTo(-24, -36, -6, -42);
+      ctx.lineTo(2, -32);
+      ctx.quadraticCurveTo(-10, -28, -8, -8);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // 6-barrel rotary gun
+      ctx.fillStyle = pc.main;
+      ctx.save();
+      ctx.translate(4, -14);
+      ctx.rotate(-0.18);
+      ctx.fillRect(0, -7, 40, 14);
+      ctx.strokeRect(0, -7, 40, 14);
+      ctx.lineWidth = 1.4;
+      for (const ry of [-3.5, 0, 3.5]) {
+        ctx.beginPath();
+        ctx.moveTo(4, ry);
+        ctx.lineTo(39, ry);
+        ctx.stroke();
+      }
+      ctx.restore();
+    } else if (weapon === 'laser') {
+      // Giant parabolic emitter dish (verified in step_259!)
+      ctx.save();
+      ctx.translate(2, -16);
+      ctx.rotate(-0.22);
+      ctx.fillStyle = pc.dark;
+      ctx.beginPath();
+      ctx.ellipse(26, 0, 11, 20, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = pc.main;
+      ctx.beginPath();
+      ctx.moveTo(0, -5);
+      ctx.lineTo(22, -19);
+      ctx.lineTo(22, 19);
+      ctx.lineTo(0, 5);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      // Emitter prong inside dish
+      ctx.beginPath();
+      ctx.moveTo(12, 0);
+      ctx.lineTo(34, 0);
+      ctx.stroke();
+      ctx.restore();
+    } else if (weapon === 'missile') {
+      // Homing missile mounted atop turret (verified in step_163!)
+      ctx.fillStyle = pc.main;
+      ctx.beginPath();
+      ctx.moveTo(32, -26);
+      ctx.lineTo(4, -33);
+      ctx.lineTo(-14, -29);
+      ctx.lineTo(-22, -36);
+      ctx.lineTo(-18, -22);
+      ctx.lineTo(4, -19);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    } else if (weapon === 'frag') {
+      // Short thick heavy mortar barrel
+      ctx.save();
+      ctx.translate(4, -13);
+      ctx.rotate(-0.28);
+      ctx.fillStyle = pc.dark;
+      ctx.fillRect(0, -9, 30, 18);
+      ctx.strokeRect(0, -9, 30, 18);
+      ctx.restore();
+    } else {
+      // Classic cannon barrel
+      ctx.save();
+      ctx.translate(4, -14);
+      ctx.rotate(-0.26);
+      ctx.fillStyle = pc.main;
+      ctx.fillRect(0, -4.5, 38, 9);
+      ctx.strokeRect(0, -4.5, 38, 9);
+      ctx.fillStyle = pc.dark;
+      ctx.beginPath();
+      ctx.ellipse(38, 0, 3.2, 5.2, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Turret dome
+    ctx.fillStyle = pc.main;
+    ctx.beginPath();
+    ctx.moveTo(-22, -5);
+    ctx.quadraticCurveTo(-18, -24, 0, -24);
+    ctx.quadraticCurveTo(17, -24, 20, -5);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Upper armored hull
+    ctx.fillStyle = pc.main;
+    ctx.beginPath();
+    ctx.moveTo(-36, 4);
+    ctx.lineTo(-24, -6);
+    ctx.lineTo(26, -6);
+    ctx.lineTo(40, 4);
+    ctx.lineTo(32, 18);
+    ctx.lineTo(-32, 18);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Lower hull shadow
+    ctx.fillStyle = pc.dark;
+    ctx.beginPath();
+    ctx.moveTo(-2, 4);
+    ctx.lineTo(40, 4);
+    ctx.lineTo(32, 18);
+    ctx.lineTo(-4, 18);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Front-side track assembly with 4 road wheels
+    ctx.fillStyle = '#111111';
+    ctx.beginPath();
+    ctx.roundRect(-34, 4, 34, 16, 7);
+    ctx.fill();
+    ctx.strokeStyle = pc.light;
+    ctx.lineWidth = 1.6;
+    for (let i = 0; i < 4; i++) {
+      ctx.beginPath();
+      ctx.arc(-28 + i * 7.5, 13, 3.2, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  }
+
+  _drawTouchJoystick(ctx, joy, colorIdx) {
+    const pc = PLAYER_COLORS[colorIdx % PLAYER_COLORS.length];
+    ctx.save();
+
+    // Outer base ring
+    ctx.strokeStyle = 'rgba(40, 40, 40, 0.35)';
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.45)';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.arc(joy.originX, joy.originY, joy.maxRadius, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Direction guide line
+    ctx.strokeStyle = pc.main;
+    ctx.globalAlpha = 0.55;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(joy.originX, joy.originY);
+    ctx.lineTo(joy.knobX, joy.knobY);
+    ctx.stroke();
+
+    // Inner thumb knob
+    ctx.globalAlpha = 0.85;
+    ctx.fillStyle = pc.main;
+    ctx.strokeStyle = '#111111';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(joy.knobX, joy.knobY, 22, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
+  _buildTitleMazeDecor() {
+    const segs = [];
+    const step = 28;
+    for (let x = -180; x <= 180; x += step) {
+      for (let y = -190; y <= 150; y += step) {
+        const h = Math.abs(Math.sin(x * 12.9898 + y * 78.233) * 43758.5453) % 1;
+        if (h < 0.48) segs.push({ x1: x, y1: y, x2: x + step, y2: y });
+        if (h > 0.35 && h < 0.85) segs.push({ x1: x, y1: y, x2: x, y2: y + step });
+      }
+    }
+    return segs;
+  }
+}

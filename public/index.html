@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta
+    name="viewport"
+    content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+  />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="theme-color" content="#ffffff" />
+  <title>AZ — Tank Battle v2.1</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <div id="app">
+    <canvas id="game-canvas"></canvas>
+
+    <!-- Floating Top Controls (visible during play or ready screens) -->
+    <div id="top-bar" class="hidden">
+      <button id="btn-back-menu" class="pill-btn" type="button" title="В меню">← Меню</button>
+      <div id="online-badge" class="hidden">
+        <span id="room-code-pill"></span>
+        <button id="btn-copy-ingame" class="pill-btn small" type="button">Ссылка</button>
+      </div>
+    </div>
+
+    <!-- Bottom-left Speaker Mute Button (AZ v2.1 style) -->
+    <button id="btn-mute" type="button" aria-label="Звук" title="Включить / выключить звук">
+      <svg id="icon-sound-on" viewBox="0 0 28 24" width="26" height="22">
+        <path d="M2 8.5h4.5L12 3.5v17l-5.5-5H2z" fill="#666" />
+        <path d="M16 7.5c1.8 1.5 1.8 7.5 0 9" fill="none" stroke="#666" stroke-width="2" stroke-linecap="round"/>
+        <path d="M19.5 4.5c3.2 3 3.2 12 0 15" fill="none" stroke="#666" stroke-width="2" stroke-linecap="round"/>
+      </svg>
+      <svg id="icon-sound-off" class="hidden" viewBox="0 0 28 24" width="26" height="22">
+        <path d="M2 8.5h4.5L12 3.5v17l-5.5-5H2z" fill="#666" />
+        <path d="M16 8l6 8M22 8l-6 8" stroke="#999" stroke-width="2" stroke-linecap="round"/>
+      </svg>
+    </button>
+
+    <!-- Bottom-right version 2.1 text -->
+    <div id="version-tag">version &nbsp; 2.1</div>
+
+    <!-- TITLE OVERLAY (buttons over canvas AZ v2.1 tank artwork) -->
+    <div id="screen-title" class="overlay">
+      <div class="title-spacer"></div>
+      <div class="title-actions">
+        <button id="btn-online" class="az-btn az-btn-online" type="button">
+          <span class="az-num">ONLINE</span>
+          <span class="az-word">ИГРАТЬ ПО СЕТИ</span>
+        </button>
+        <div class="title-local-row">
+          <button id="btn-local-2p" class="az-btn" type="button">
+            <span class="az-num">2</span>
+            <span class="az-word">PLAYER</span>
+          </button>
+          <button id="btn-local-3p" class="az-btn" type="button">
+            <span class="az-num">3</span>
+            <span class="az-word">PLAYER</span>
+          </button>
+        </div>
+        <div class="title-hint">iPhone • Android • ПК — играйте вместе по сети или на одном экране</div>
+      </div>
+    </div>
+
+    <!-- ONLINE LOBBY BROWSER -->
+    <div id="screen-online" class="overlay hidden">
+      <div class="card lobby-card">
+        <div class="card-header">
+          <h2>ОНЛАЙН ИГРА</h2>
+          <button id="btn-online-back" class="icon-close" type="button" aria-label="Назад">✕</button>
+        </div>
+
+        <div class="conn-status" id="conn-status">Подключение к серверу...</div>
+
+        <div class="field-row">
+          <label for="input-player-name">Ваше имя</label>
+          <input id="input-player-name" type="text" maxlength="16" placeholder="Танкист" autocomplete="off" />
+        </div>
+
+        <div class="online-primary-actions">
+          <button id="btn-quick-play" class="primary-btn" type="button">Быстрая игра</button>
+          <button id="btn-create-room" class="secondary-btn" type="button">Создать комнату</button>
+        </div>
+
+        <div class="join-code-row">
+          <input id="input-room-code" type="text" maxlength="4" placeholder="КОД (напр. K7MP)" autocomplete="off" />
+          <button id="btn-join-code" class="secondary-btn" type="button">Войти</button>
+        </div>
+
+        <div class="rooms-section">
+          <div class="rooms-header">
+            <span>Активные комнаты</span>
+            <button id="btn-refresh-rooms" class="text-btn" type="button">Обновить</button>
+          </div>
+          <div id="rooms-list" class="rooms-list">
+            <div class="empty-rooms">Нет открытых комнат — создайте первую!</div>
+          </div>
+        </div>
+
+        <div id="online-error" class="error-banner hidden"></div>
+      </div>
+    </div>
+
+    <!-- ROOM WAITING SCREEN -->
+    <div id="screen-room" class="overlay hidden">
+      <div class="card room-card">
+        <div class="card-header">
+          <div>
+            <div class="room-label">КОМНАТА</div>
+            <div id="room-code-big" class="room-code-big">----</div>
+          </div>
+          <button id="btn-copy-link" class="secondary-btn small-btn" type="button">Копировать ссылку</button>
+        </div>
+
+        <div id="copy-feedback" class="copy-feedback hidden">Ссылка скопирована! Отправьте её другу.</div>
+
+        <div id="room-players-list" class="room-players-list"></div>
+
+        <div class="room-controls-info">
+          <span class="desktop-only">ПК: <b>WASD / Стрелки / ESDF</b> — движение, <b>Пробел / Q / M / ЛКМ</b> — огонь</span>
+          <span class="touch-only">Телефон: <b>ведите пальцем по экрану</b> для движения, <b>кнопка справа</b> — огонь</span>
+        </div>
+
+        <div id="host-controls" class="room-actions hidden">
+          <div class="bot-row">
+            <button id="btn-add-bot" class="secondary-btn small-btn" type="button">+ Добавить бота</button>
+            <button id="btn-remove-bot" class="secondary-btn small-btn" type="button">− Убрать бота</button>
+          </div>
+          <button id="btn-start-match" class="primary-btn" type="button">НАЧАТЬ БОЙ</button>
+        </div>
+
+        <div id="guest-wait-msg" class="guest-wait hidden">
+          Ожидание начала боя от создателя комнаты...
+        </div>
+
+        <div id="room-error" class="error-banner hidden"></div>
+
+        <button id="btn-leave-room" class="text-btn danger-btn" type="button">Выйти из комнаты</button>
+      </div>
+    </div>
+
+    <!-- MOBILE TOUCH CONTROLS OVERLAY (Fire button + subtle hint; touch-drag works anywhere on canvas) -->
+    <div id="mobile-controls" class="hidden">
+      <div id="touch-steer-hint">Ведите пальцем для движения</div>
+      <button id="btn-mobile-fire" type="button" aria-label="Огонь">
+        <span class="fire-icon" id="mobile-fire-icon">
+          <svg viewBox="0 0 36 36" width="34" height="34">
+            <circle cx="18" cy="18" r="11" fill="none" stroke="currentColor" stroke-width="2.6"/>
+            <line x1="18" y1="3" x2="18" y2="11" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/>
+            <line x1="18" y1="25" x2="18" y2="33" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/>
+            <line x1="3" y1="18" x2="11" y2="18" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/>
+            <line x1="25" y1="18" x2="33" y2="18" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/>
+            <circle cx="18" cy="18" r="3" fill="currentColor"/>
+          </svg>
+        </span>
+        <span class="fire-label" id="mobile-fire-label">ОГОНЬ</span>
+      </button>
+    </div>
+
+    <!-- Toast notification -->
+    <div id="toast" class="hidden"></div>
+  </div>
+
+  <script type="module" src="/js/main.js"></script>
+</body>
+</html>
