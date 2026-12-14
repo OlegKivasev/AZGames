@@ -23,7 +23,7 @@ export const BULLET_RADIUS_RATIO = 0.056;
 export const GATLING_BULLET_RADIUS_RATIO = 0.036;
 export const FRAG_BOMB_RADIUS_RATIO = 0.095;
 export const FRAG_SHRAPNEL_RADIUS_RATIO = 0.036;
-export const POWERUP_SIZE_RATIO = 0.32;
+export const POWERUP_SIZE_RATIO = 0.37;
 
 // Tank kinematics (in cellSizes/sec and radians/sec)
 export const TANK_FORWARD_SPEED = 2.05;

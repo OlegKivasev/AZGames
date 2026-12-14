@@ -25,6 +25,7 @@ export class AZRenderer {
     this.shards = []; // { x, y, vx, vy, rot, vrot, size, color, ttl, maxTtl, trailTimer }
     this.scorches = []; // { x, y, r }
     this.hudSparks = []; // { playerId, particles: [{ox, oy, vx, vy, r, color, ttl, maxTtl}] }
+    this.floatingLabels = []; // { x, y, text, color, ttl, maxTtl }
 
     // Trailing hollow circle for Local 3P mouse crosshair
     this.trailMouseX = 0;
@@ -65,6 +66,7 @@ export class AZRenderer {
     this.smokePuffs = [];
     this.shards = [];
     this.scorches = [];
+    this.floatingLabels = [];
   }
 
   screenToMaze(sx, sy) {
@@ -107,6 +109,7 @@ export class AZRenderer {
           break;
         case 'powerup_pickup':
           sound?.playPowerupPickup();
+          this._spawnPickupLabel(ev.x, ev.y, ev.powerupType);
           break;
         case 'missile_smoke': {
           const pc = PLAYER_COLORS[ev.colorIdx % PLAYER_COLORS.length];
@@ -144,6 +147,24 @@ export class AZRenderer {
           break;
       }
     }
+  }
+
+  _spawnPickupLabel(x, y, type) {
+    const map = {
+      missile: { text: 'РАКЕТА', color: '#e53935' },
+      gatling: { text: 'ПУЛЕМЁТ', color: '#d98a00' },
+      laser: { text: 'ЛАЗЕР', color: '#00acc1' },
+      frag: { text: 'БОМБА', color: '#f4511e' },
+    };
+    const info = map[type] || { text: 'БОНУС', color: '#333333' };
+    this.floatingLabels.push({
+      x,
+      y: y - 10,
+      text: info.text,
+      color: info.color,
+      ttl: 1.05,
+      maxTtl: 1.05,
+    });
   }
 
   _spawnPurpleSpawnSmoke(x, y) {
@@ -289,6 +310,16 @@ export class AZRenderer {
           ttl: 0.35,
           maxTtl: 0.35,
         });
+      }
+    }
+
+    for (let i = this.floatingLabels.length - 1; i >= 0; i--) {
+      const fl = this.floatingLabels[i];
+      fl.ttl -= dt;
+      if (fl.ttl <= 0) {
+        this.floatingLabels.splice(i, 1);
+      } else {
+        fl.y -= 26 * dt;
       }
     }
 
@@ -780,6 +811,22 @@ export class AZRenderer {
     }
     ctx.stroke();
 
+    // Floating pickup labels above maze walls for crisp readability
+    for (const fl of this.floatingLabels) {
+      const a = Math.min(1, (fl.ttl / fl.maxTtl) * 1.4);
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, a);
+      ctx.font = `900 ${Math.max(11, Math.round(maze.cellSize * 0.19))}px "Segoe UI", Arial, sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.lineWidth = 3.2;
+      ctx.strokeStyle = '#ffffff';
+      ctx.strokeText(fl.text, fl.x, fl.y);
+      ctx.fillStyle = fl.color;
+      ctx.fillText(fl.text, fl.x, fl.y);
+      ctx.restore();
+    }
+
     // Signature AZ v2.1 outer thin black border frame with thin white gap
     const gap = maze.wallThickness * 0.5 + Math.max(2.2, 2.5 / scale);
     ctx.strokeStyle = COLORS.mazeOuterBorder;
@@ -835,86 +882,353 @@ export class AZRenderer {
   }
 
   _drawPowerupCube(ctx, pu, size) {
-    // Pop-in animation on newly spawned cube
+    // Pop-in animation on newly spawned cube + subtle idle pulse
     let pop = 1;
     if (pu.age < 0.25) {
       const t = pu.age / 0.25;
       pop = t < 0.7 ? (t / 0.7) * 1.15 : 1.15 - ((t - 0.7) / 0.3) * 0.15;
+    } else {
+      pop = 1 + Math.sin(pu.age * 3.2 + pu.id) * 0.025;
     }
+
+    const theme = {
+      missile: { accent: '#ff3b30', glow: 'rgba(255, 59, 48, 0.28)', bgTop: '#2a2226', bgBot: '#191417' },
+      gatling: { accent: '#ffb300', glow: 'rgba(255, 179, 0, 0.28)', bgTop: '#2b271e', bgBot: '#1a1711' },
+      laser:   { accent: '#00e5ff', glow: 'rgba(0, 229, 255, 0.30)', bgTop: '#192930', bgBot: '#101b21' },
+      frag:    { accent: '#ff6d00', glow: 'rgba(255, 109, 0, 0.28)', bgTop: '#2c221c', bgBot: '#1b1410' },
+    }[pu.type] || { accent: '#cccccc', glow: 'rgba(0,0,0,0.15)', bgTop: '#2a2e33', bgBot: '#1a1d21' };
+
+    const h = size * 0.5;
+    const r = Math.max(3, size * 0.16);
 
     ctx.save();
     ctx.translate(pu.x, pu.y);
-    ctx.rotate(pu.angle);
+    // Keep crate slightly tilted for authentic AZ character, but subtle enough so icons read effortlessly
+    ctx.rotate(pu.angle * 0.35);
     ctx.scale(pop, pop);
 
-    const h = size * 0.5;
-    // Outer dark bevel
-    ctx.fillStyle = COLORS.powerupOuter;
-    ctx.fillRect(-h, -h, size, size);
-    // Mid bevel
-    const b1 = size * 0.08;
-    ctx.fillStyle = COLORS.powerupMid;
-    ctx.fillRect(-h + b1, -h + b1, size - b1 * 2, size - b1 * 2);
-    // Inner face
-    const b2 = size * 0.18;
-    ctx.fillStyle = COLORS.powerupInner;
-    ctx.fillRect(-h + b2, -h + b2, size - b2 * 2, size - b2 * 2);
+    // Soft ground drop shadow
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.22)';
+    ctx.beginPath();
+    ctx.roundRect(-h + 1.5, -h + 2.5, size, size, r);
+    ctx.fill();
 
-    // Crisp dark centered icon
-    ctx.fillStyle = COLORS.powerupIcon;
-    ctx.strokeStyle = COLORS.powerupIcon;
+    // Metallic 3D beveled outer casing
+    const frameGrad = ctx.createLinearGradient(-h, -h, h, h);
+    frameGrad.addColorStop(0, '#dde2e8');
+    frameGrad.addColorStop(0.5, '#9ea6b0');
+    frameGrad.addColorStop(1, '#5d646d');
+    ctx.fillStyle = frameGrad;
+    ctx.strokeStyle = '#1d2024';
+    ctx.lineWidth = Math.max(1.2, size * 0.045);
+    ctx.beginPath();
+    ctx.roundRect(-h, -h, size, size, r);
+    ctx.fill();
+    ctx.stroke();
+
+    // Colored corner / rim accent
+    const inset = size * 0.11;
+    const innerSize = size - inset * 2;
+    const ih = innerSize * 0.5;
+    const ir = Math.max(2, r * 0.65);
+
+    const innerGrad = ctx.createLinearGradient(-ih, -ih, ih, ih);
+    innerGrad.addColorStop(0, theme.bgTop);
+    innerGrad.addColorStop(1, theme.bgBot);
+    ctx.fillStyle = innerGrad;
+    ctx.strokeStyle = theme.accent;
+    ctx.lineWidth = Math.max(1.1, size * 0.042);
+    ctx.beginPath();
+    ctx.roundRect(-ih, -ih, innerSize, innerSize, ir);
+    ctx.fill();
+    ctx.stroke();
+
+    // Subtle top-left glass sheen inside recessed face
+    ctx.save();
+    ctx.beginPath();
+    ctx.roundRect(-ih, -ih, innerSize, innerSize, ir);
+    ctx.clip();
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.09)';
+    ctx.beginPath();
+    ctx.moveTo(-ih, -ih);
+    ctx.lineTo(ih, -ih);
+    ctx.lineTo(-ih, ih * 0.45);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+
+    // Detailed, high-contrast themed weapon icon
+    const s = innerSize * 0.42;
 
     if (pu.type === 'missile') {
-      // Pointed finned missile silhouette
-      const s = size * 0.28;
+      // === HOMING MISSILE: Targeted guided rocket with exhaust flame + reticle arcs ===
+      ctx.save();
+
+      // Subtle radar lock-on crosshair ring in background
+      ctx.strokeStyle = 'rgba(255, 75, 65, 0.55)';
+      ctx.lineWidth = Math.max(1, size * 0.038);
       ctx.beginPath();
-      ctx.moveTo(0, -s * 1.1);
-      ctx.lineTo(s * 0.36, -s * 0.15);
-      ctx.lineTo(s * 0.72, s * 0.85);
-      ctx.lineTo(s * 0.24, s * 0.65);
-      ctx.lineTo(0, s * 0.92);
-      ctx.lineTo(-s * 0.24, s * 0.65);
-      ctx.lineTo(-s * 0.72, s * 0.85);
-      ctx.lineTo(-s * 0.36, -s * 0.15);
+      ctx.arc(0, 0, s * 0.88, -0.4, 0.9);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(0, 0, s * 0.88, Math.PI - 0.4, Math.PI + 0.9);
+      ctx.stroke();
+
+      // Rocket angled up-right (-45 deg)
+      ctx.rotate(-Math.PI * 0.25);
+
+      // Fiery exhaust flame
+      ctx.fillStyle = '#ff6d00';
+      ctx.beginPath();
+      ctx.moveTo(-s * 0.52, -s * 0.18);
+      ctx.lineTo(-s * 1.05, 0);
+      ctx.lineTo(-s * 0.52, s * 0.18);
       ctx.closePath();
       ctx.fill();
-    } else if (pu.type === 'gatling') {
-      // 6 dots arranged in a circle (muzzle view of 6-barrel gatling!)
-      const ringR = size * 0.18;
-      const dotR = size * 0.055;
-      for (let i = 0; i < 6; i++) {
-        const a = (i / 6) * Math.PI * 2;
-        ctx.beginPath();
-        ctx.arc(Math.cos(a) * ringR, Math.sin(a) * ringR, dotR, 0, Math.PI * 2);
-        ctx.fill();
-      }
-    } else if (pu.type === 'laser') {
-      // Sharp zig-zag lightning bolt (S/Z reflection shape)
-      const s = size * 0.26;
-      ctx.lineWidth = Math.max(1.8, size * 0.09);
-      ctx.lineCap = 'round';
-      ctx.lineJoin = 'miter';
+      ctx.fillStyle = '#ffee58';
       ctx.beginPath();
-      ctx.moveTo(-s * 0.45, -s * 0.95);
-      ctx.lineTo(s * 0.48, -s * 0.18);
-      ctx.lineTo(-s * 0.38, s * 0.22);
-      ctx.lineTo(s * 0.45, s * 0.95);
+      ctx.moveTo(-s * 0.52, -s * 0.09);
+      ctx.lineTo(-s * 0.82, 0);
+      ctx.lineTo(-s * 0.52, s * 0.09);
+      ctx.closePath();
+      ctx.fill();
+
+      // Swept red tail fins
+      ctx.fillStyle = '#e53935';
+      ctx.beginPath();
+      ctx.moveTo(-s * 0.22, -s * 0.2);
+      ctx.lineTo(-s * 0.62, -s * 0.56);
+      ctx.lineTo(-s * 0.54, -s * 0.14);
+      ctx.closePath();
+      ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(-s * 0.22, s * 0.2);
+      ctx.lineTo(-s * 0.62, s * 0.56);
+      ctx.lineTo(-s * 0.54, s * 0.14);
+      ctx.closePath();
+      ctx.fill();
+
+      // White/silver fuselage body
+      ctx.fillStyle = '#f5f7fa';
+      ctx.beginPath();
+      ctx.moveTo(s * 0.45, -s * 0.22);
+      ctx.lineTo(-s * 0.54, -s * 0.19);
+      ctx.lineTo(-s * 0.54, s * 0.19);
+      ctx.lineTo(s * 0.45, s * 0.22);
+      ctx.closePath();
+      ctx.fill();
+
+      // Shaded lower fuselage stripe
+      ctx.fillStyle = '#c5ccd6';
+      ctx.fillRect(-s * 0.52, 0, s * 0.94, s * 0.18);
+
+      // Sharp crimson warhead nosecone
+      ctx.fillStyle = '#ff2a2a';
+      ctx.beginPath();
+      ctx.moveTo(s * 0.98, 0);
+      ctx.quadraticCurveTo(s * 0.68, -s * 0.24, s * 0.36, -s * 0.23);
+      ctx.lineTo(s * 0.36, s * 0.23);
+      ctx.quadraticCurveTo(s * 0.68, s * 0.24, s * 0.98, 0);
+      ctx.closePath();
+      ctx.fill();
+
+      // Crisp metallic outline around rocket
+      ctx.strokeStyle = '#141414';
+      ctx.lineWidth = Math.max(0.8, size * 0.025);
+      ctx.beginPath();
+      ctx.moveTo(s * 0.98, 0);
+      ctx.quadraticCurveTo(s * 0.68, -s * 0.24, s * 0.36, -s * 0.22);
+      ctx.lineTo(-s * 0.54, -s * 0.19);
+      ctx.lineTo(-s * 0.54, s * 0.19);
+      ctx.lineTo(s * 0.36, s * 0.22);
+      ctx.quadraticCurveTo(s * 0.68, s * 0.24, s * 0.98, 0);
       ctx.stroke();
-    } else if (pu.type === 'frag') {
-      // 6-pointed spiky starburst
-      const outerR = size * 0.32;
-      const innerR = size * 0.11;
+
+      ctx.restore();
+    } else if (pu.type === 'gatling') {
+      // === GATLING GUN: 3 gleaming brass rapid-fire cartridges + speed streaks ===
+      ctx.save();
+      ctx.rotate(-0.32);
+
+      const offsets = [
+        { x: -s * 0.22, y: -s * 0.46 },
+        { x: 0,         y: 0 },
+        { x: -s * 0.22, y: s * 0.46 },
+      ];
+
+      for (const o of offsets) {
+        ctx.save();
+        ctx.translate(o.x, o.y);
+
+        // Motion tracer streak behind bullet
+        ctx.strokeStyle = 'rgba(255, 213, 79, 0.6)';
+        ctx.lineWidth = Math.max(1.1, s * 0.13);
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(-s * 0.72, 0);
+        ctx.lineTo(-s * 0.32, 0);
+        ctx.stroke();
+
+        // Brass shell casing
+        const casingGrad = ctx.createLinearGradient(0, -s * 0.16, 0, s * 0.16);
+        casingGrad.addColorStop(0, '#ffe082');
+        casingGrad.addColorStop(0.5, '#ffb300');
+        casingGrad.addColorStop(1, '#a66500');
+        ctx.fillStyle = casingGrad;
+        ctx.fillRect(-s * 0.26, -s * 0.15, s * 0.56, s * 0.30);
+
+        // Copper-tipped bullet nose
+        ctx.fillStyle = '#ff6f00';
+        ctx.beginPath();
+        ctx.moveTo(s * 0.30, -s * 0.15);
+        ctx.quadraticCurveTo(s * 0.68, -s * 0.12, s * 0.84, 0);
+        ctx.quadraticCurveTo(s * 0.68, s * 0.12, s * 0.30, s * 0.15);
+        ctx.closePath();
+        ctx.fill();
+
+        // Rim & highlight
+        ctx.fillStyle = '#fff8e1';
+        ctx.fillRect(-s * 0.22, -s * 0.10, s * 0.45, s * 0.06);
+        ctx.fillStyle = '#795548';
+        ctx.fillRect(-s * 0.32, -s * 0.17, s * 0.08, s * 0.34);
+
+        ctx.restore();
+      }
+      ctx.restore();
+    } else if (pu.type === 'laser') {
+      // === LASER: Glowing ricochet laser beam reflecting sharply with hot core + bounce spark ===
+      ctx.save();
+
+      const p0 = { x: -s * 0.82, y: s * 0.58 };
+      const p1 = { x: s * 0.18,  y: -s * 0.62 };
+      const p2 = { x: s * 0.82,  y: s * 0.46 };
+
+      // Reflecting mirror surface bar at the bounce vertex
+      ctx.strokeStyle = '#90a4ae';
+      ctx.lineWidth = Math.max(1.5, size * 0.06);
+      ctx.lineCap = 'round';
       ctx.beginPath();
-      for (let i = 0; i < 12; i++) {
-        const a = (i / 12) * Math.PI * 2 - Math.PI / 2;
-        const r = i % 2 === 0 ? outerR : innerR;
-        const px = Math.cos(a) * r;
-        const py = Math.sin(a) * r;
+      ctx.moveTo(-s * 0.35, -s * 0.72);
+      ctx.lineTo(s * 0.65, -s * 0.72);
+      ctx.stroke();
+
+      // Outer neon cyan/electric glow beam
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.strokeStyle = 'rgba(0, 229, 255, 0.48)';
+      ctx.lineWidth = Math.max(4.5, size * 0.19);
+      ctx.beginPath();
+      ctx.moveTo(p0.x, p0.y);
+      ctx.lineTo(p1.x, p1.y);
+      ctx.lineTo(p2.x, p2.y);
+      ctx.stroke();
+
+      // Main bright laser beam
+      ctx.strokeStyle = '#00e5ff';
+      ctx.lineWidth = Math.max(2.2, size * 0.09);
+      ctx.stroke();
+
+      // Hot white laser core
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = Math.max(1.0, size * 0.04);
+      ctx.stroke();
+
+      // Bright 4-point ricochet spark star at bounce point p1
+      ctx.fillStyle = '#ffffff';
+      const sr = s * 0.32;
+      ctx.beginPath();
+      for (let i = 0; i < 8; i++) {
+        const a = (i / 8) * Math.PI * 2;
+        const rad = i % 2 === 0 ? sr : sr * 0.28;
+        const px = p1.x + Math.cos(a) * rad;
+        const py = p1.y + Math.sin(a) * rad;
         if (i === 0) ctx.moveTo(px, py);
         else ctx.lineTo(px, py);
       }
       ctx.closePath();
       ctx.fill();
+
+      // Small metallic emitter lens at p0
+      ctx.fillStyle = '#cfd8dc';
+      ctx.beginPath();
+      ctx.arc(p0.x, p0.y, s * 0.2, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.restore();
+    } else if (pu.type === 'frag') {
+      // === FRAG BOMB: Glossy iron sphere bomb with lit sparkling fuse & shrapnel spikes ===
+      ctx.save();
+
+      // Radial orange shrapnel burst rays behind bomb
+      ctx.strokeStyle = 'rgba(255, 138, 0, 0.75)';
+      ctx.lineWidth = Math.max(1.1, size * 0.042);
+      ctx.lineCap = 'round';
+      for (let i = 0; i < 8; i++) {
+        const a = (i / 8) * Math.PI * 2 + 0.35;
+        ctx.beginPath();
+        ctx.moveTo(Math.cos(a) * s * 0.58, Math.sin(a) * s * 0.58 + s * 0.14);
+        ctx.lineTo(Math.cos(a) * s * 0.92, Math.sin(a) * s * 0.92 + s * 0.14);
+        ctx.stroke();
+      }
+
+      // Curved fuse cord
+      ctx.strokeStyle = '#d7ccc8';
+      ctx.lineWidth = Math.max(1.4, size * 0.055);
+      ctx.beginPath();
+      ctx.moveTo(s * 0.08, -s * 0.36);
+      ctx.quadraticCurveTo(s * 0.28, -s * 0.78, s * 0.62, -s * 0.66);
+      ctx.stroke();
+
+      // Bright fiery spark star at fuse tip
+      const fx = s * 0.62;
+      const fy = -s * 0.66;
+      ctx.fillStyle = '#ff3d00';
+      ctx.beginPath();
+      for (let i = 0; i < 10; i++) {
+        const a = (i / 10) * Math.PI * 2;
+        const rad = i % 2 === 0 ? s * 0.34 : s * 0.14;
+        const px = fx + Math.cos(a) * rad;
+        const py = fy + Math.sin(a) * rad;
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = '#ffee58';
+      ctx.beginPath();
+      ctx.arc(fx, fy, s * 0.13, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Bomb collar cap
+      ctx.fillStyle = '#78909c';
+      ctx.strokeStyle = '#111111';
+      ctx.lineWidth = Math.max(0.9, size * 0.03);
+      ctx.beginPath();
+      ctx.roundRect(-s * 0.18, -s * 0.44, s * 0.36, s * 0.22, 2);
+      ctx.fill();
+      ctx.stroke();
+
+      // 3D glossy dark iron bomb body
+      const bx = -s * 0.06;
+      const by = s * 0.18;
+      const br = s * 0.56;
+      const bombGrad = ctx.createRadialGradient(bx - br * 0.35, by - br * 0.35, br * 0.08, bx, by, br);
+      bombGrad.addColorStop(0, '#788492');
+      bombGrad.addColorStop(0.42, '#2d333b');
+      bombGrad.addColorStop(1, '#0d1014');
+      ctx.fillStyle = bombGrad;
+      ctx.beginPath();
+      ctx.arc(bx, by, br, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      // Crisp glossy specular dot
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.7)';
+      ctx.beginPath();
+      ctx.ellipse(bx - br * 0.34, by - br * 0.32, br * 0.18, br * 0.11, -0.6, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.restore();
     }
 
     ctx.restore();
