@@ -4,13 +4,13 @@ import { fileURLToPath } from 'url';
 import express from 'express';
 import { WebSocketServer } from 'ws';
 import { AZGameEngine } from '../shared/engine.js';
-import { DT, PLAYER_COLORS, VERSION } from '../shared/constants.js';
+import { DT, PLAYER_COLORS, VERSION, classicRules } from '../shared/constants.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ROOT_DIR = path.resolve(__dirname, '..');
 
-const PORT = Number(process.env.PORT) || 3000;
+const PORT = Number(process.env.PORT || 3000);
 const HOST = process.env.HOST || '0.0.0.0';
 const MAX_ROOM_PLAYERS = 4;
 
@@ -21,7 +21,7 @@ app.disable('x-powered-by');
 app.use('/shared', express.static(path.join(ROOT_DIR, 'shared'), { maxAge: 0 }));
 app.use(express.static(path.join(ROOT_DIR, 'public'), { maxAge: 0 }));
 
-const rooms = new Map(); // code -> Room
+export const rooms = new Map(); // code -> Room
 const clients = new Map(); // ws -> ClientMeta
 let nextClientId = 1;
 let nextBotId = 1;
@@ -40,7 +40,7 @@ app.get('/{*splat}', (_req, res) => {
   res.sendFile(path.join(ROOT_DIR, 'public', 'index.html'));
 });
 
-const server = http.createServer(app);
+export const server = http.createServer(app);
 const wss = new WebSocketServer({ server });
 
 function generateRoomCode() {
@@ -70,7 +70,10 @@ function sendJson(ws, payload) {
 class Room {
   constructor(code) {
     this.code = code;
-    this.state = 'lobby'; // 'lobby' | 'playing'
+    this.state = 'lobby'; // lobby, playing, finished
+    this.rules = classicRules();
+    this.votes = new Set();
+    this.quickBotId = null;
     this.hostId = null;
     this.engine = new AZGameEngine();
     this.members = new Map(); // playerId -> { ws, id, name, colorIdx, isBot }
@@ -147,6 +150,7 @@ class Room {
     const bots = Array.from(this.members.values()).filter((m) => m.isBot);
     if (bots.length === 0) return false;
     const lastBot = bots[bots.length - 1];
+    if (this.quickBotId === lastBot.id) this.quickBotId = null;
     this.members.delete(lastBot.id);
     this.engine.removePlayer(lastBot.id);
     this.broadcastLobby();
@@ -157,6 +161,7 @@ class Room {
   removeMember(playerId) {
     if (!this.members.has(playerId)) return;
     this.members.delete(playerId);
+    this.votes.delete(playerId);
     this.engine.removePlayer(playerId);
 
     if (this.hostId === playerId) {
@@ -172,12 +177,20 @@ class Room {
     }
 
     // If playing and fewer than 2 total players remain, return to lobby gracefully
-    if (this.state === 'playing' && this.members.size < 2) {
+    if (this.state !== 'lobby' && this.members.size < 2) {
       this.stop();
       this.state = 'lobby';
       this.broadcast({ type: 'returned_to_lobby', reason: 'Недостаточно игроков для продолжения' });
     }
 
+    if (this.state === 'playing' && this.engine.tanks.size < 2) {
+      // A late joiner has no tank until the next round.
+      this.engine.startNewRound();
+    }
+    if (this.state === 'finished' && this.votes.size === this.humanCount) {
+      this.startGame();
+      return;
+    }
     this.broadcastLobby();
     broadcastRoomList();
   }
@@ -194,12 +207,21 @@ class Room {
     this.engine.setPlayers(list);
   }
 
+  retireQuickBot() {
+    if (!this.quickBotId || this.humanCount < 2) return false;
+    this.members.delete(this.quickBotId);
+    this.engine.removePlayer(this.quickBotId);
+    this.quickBotId = null;
+    return true;
+  }
+
   startGame() {
     if (this.members.size < 2) return false;
+    this.retireQuickBot();
     this.state = 'playing';
+    this.votes.clear();
+    this.engine = new AZGameEngine(this.rules);
     this._syncEnginePlayers();
-    // Reset scores on fresh match start
-    for (const p of this.engine.players) p.score = 0;
     this.engine.startNewRound();
 
     const events = this.engine.drainEvents();
@@ -216,7 +238,15 @@ class Room {
     return true;
   }
 
+  voteRematch(id) {
+    if (this.state !== 'finished' || !this.members.has(id)) return;
+    this.votes.add(id);
+    if (this.votes.size === this.humanCount) this.startGame();
+    else this.broadcastLobby();
+  }
+
   returnToLobby() {
+    this.votes.clear();
     this.stop();
     this.state = 'lobby';
     this.broadcast({ type: 'returned_to_lobby', reason: 'Хост вернул всех в лобби' });
@@ -248,6 +278,17 @@ class Room {
       if (!stepped) return;
 
       const events = this.engine.drainEvents();
+      if (this.engine.winnerId !== null) {
+        this.stop();
+        this.state = 'finished';
+        this.broadcast({ type: 'match_over', room: this.serializeLobby(), snapshot: this.engine.getSnapshot(), events });
+        broadcastRoomList();
+        return;
+      }
+      if (events.some(e => e.type === 'round_start') && this.retireQuickBot()) {
+        this.broadcastLobby();
+        broadcastRoomList();
+      }
       const hasUrgent = events.some(
         (e) =>
           e.type === 'round_start' ||
@@ -280,6 +321,8 @@ class Room {
     return {
       code: this.code,
       state: this.state,
+      rules: this.rules,
+      votes: [...this.votes],
       hostId: this.hostId,
       maxPlayers: MAX_ROOM_PLAYERS,
       players: Array.from(this.members.values()).map((m) => ({
@@ -297,6 +340,7 @@ class Room {
     return {
       code: this.code,
       state: this.state,
+      wins: this.rules.wins,
       playersCount: this.members.size,
       maxPlayers: MAX_ROOM_PLAYERS,
       hostName: host ? host.name : 'Комната',
@@ -322,7 +366,7 @@ class Room {
 
 function getRoomsList() {
   return Array.from(rooms.values())
-    .filter((r) => r.humanCount > 0)
+    .filter((r) => r.humanCount > 0 && r.state !== 'finished')
     .sort((a, b) => b.createdAt - a.createdAt)
     .map((r) => r.serializeSummary());
 }
@@ -397,6 +441,10 @@ wss.on('connection', (ws) => {
           sendJson(ws, { type: 'error', message: `Комната ${code} не найдена` });
           return;
         }
+        if (room.state === 'finished') {
+          sendJson(ws, { type: 'error', message: 'Матч завершён. Дождитесь реванша.' });
+          return;
+        }
         if (room.members.size >= MAX_ROOM_PLAYERS) {
           sendJson(ws, { type: 'error', message: `Комната ${code} заполнена (макс. ${MAX_ROOM_PLAYERS})` });
           return;
@@ -416,8 +464,9 @@ wss.on('connection', (ws) => {
           (r) => r.state === 'lobby' && r.members.size < MAX_ROOM_PLAYERS
         );
         if (!target) {
-          target = Array.from(rooms.values()).find((r) => r.members.size < MAX_ROOM_PLAYERS);
+          target = Array.from(rooms.values()).find((r) => r.state === 'playing' && r.members.size < MAX_ROOM_PLAYERS);
         }
+        const solo = !target;
         if (!target) {
           const code = generateRoomCode();
           target = new Room(code);
@@ -425,6 +474,11 @@ wss.on('connection', (ws) => {
         }
         client.roomCode = target.code;
         target.addHuman(client, client.name);
+        if (solo) {
+          target.addBot();
+          target.quickBotId = [...target.members.values()].find(m => m.isBot).id;
+          target.startGame();
+        }
         break;
       }
 
@@ -444,6 +498,21 @@ wss.on('connection', (ws) => {
         break;
       }
 
+      case 'set_rules': {
+        const room = rooms.get(client.roomCode);
+        if (room?.hostId === client.id && room.state === 'lobby') {
+          room.rules = classicRules(msg.rules);
+          room.broadcastLobby();
+          broadcastRoomList();
+        }
+        break;
+      }
+
+      case 'rematch': {
+        rooms.get(client.roomCode)?.voteRematch(client.id);
+        break;
+      }
+
       case 'start_game': {
         const room = client.roomCode ? rooms.get(client.roomCode) : null;
         if (room && room.hostId === client.id && room.state === 'lobby') {
@@ -456,7 +525,7 @@ wss.on('connection', (ws) => {
 
       case 'return_to_lobby': {
         const room = client.roomCode ? rooms.get(client.roomCode) : null;
-        if (room && room.hostId === client.id && room.state === 'playing') {
+        if (room && room.hostId === client.id && room.state !== 'lobby') {
           room.returnToLobby();
         }
         break;
@@ -506,8 +575,8 @@ const keepaliveInterval = setInterval(() => {
   }
 }, 20000);
 
-wss.on('close', () => clearInterval(keepaliveInterval));
+server.on('close', () => clearInterval(keepaliveInterval));
 
 server.listen(PORT, HOST, () => {
-  console.log(`AZ v${VERSION} multiplayer server listening on http://${HOST}:${PORT}`);
+  console.log(`AZ v${VERSION} multiplayer server listening on http://${HOST}:${server.address().port}`);
 });

@@ -1,13 +1,13 @@
 {
   "name": "az-tank-game",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "description": "AZ (version 2.1) faithful tank maze game with local 2P/3P, online multiplayer rooms, and iOS/Android touch controls",
   "type": "module",
   "main": "server/index.js",
   "scripts": {
     "start": "node server/index.js",
     "dev": "node --watch server/index.js",
-    "test": "node tests/engine.test.mjs"
+    "test": "node tests/engine.test.mjs && node --test tests/classic.test.mjs tests/rooms.test.mjs"
   },
   "dependencies": {
     "express": "^5.1.0",

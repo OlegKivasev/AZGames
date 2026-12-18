@@ -10,7 +10,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="theme-color" content="#ffffff" />
-  <title>AZ — Tank Battle v2.1</title>
+  <title>AZ — Tank Battle v2.2</title>
   <link rel="stylesheet" href="/style.css" />
 </head>
 <body>
@@ -28,6 +28,8 @@
         <button id="btn-copy-ingame" class="pill-btn small" type="button">Ссылка</button>
       </div>
     </div>
+
+    <div id="match-status" class="hidden"></div>
 
     <!-- Title-screen Customize button (top-right) -->
     <button id="btn-customize-title" class="pill-btn customize-floating" type="button" title="Кастомизация вида">
@@ -48,28 +50,67 @@
     </button>
 
     <!-- Bottom-right version 2.1 text -->
-    <div id="version-tag">version &nbsp; 2.1</div>
+    <div id="version-tag">version &nbsp; 2.2</div>
 
     <!-- TITLE OVERLAY (buttons over canvas AZ v2.1 tank artwork) -->
     <div id="screen-title" class="overlay">
       <div class="title-spacer"></div>
       <div class="title-actions">
-        <button id="btn-online" class="az-btn az-btn-online" type="button">
-          <span class="az-num">ONLINE</span>
-          <span class="az-word">ИГРАТЬ ПО СЕТИ</span>
-        </button>
+        <div class="mode-row">
+          <button id="btn-solo" class="az-btn az-btn-online" type="button">
+            <span class="az-num">1</span><span class="az-word">Против ботов</span>
+          </button>
+          <button id="btn-online" class="az-btn az-btn-online" type="button">
+            <span class="az-num">2–4</span><span class="az-word">По сети</span>
+          </button>
+        </div>
         <div class="title-local-row">
           <button id="btn-local-2p" class="az-btn" type="button">
             <span class="az-num">2</span>
-            <span class="az-word">PLAYER</span>
+            <span class="az-word">игрока</span>
           </button>
           <button id="btn-local-3p" class="az-btn" type="button">
             <span class="az-num">3</span>
-            <span class="az-word">PLAYER</span>
+            <span class="az-word">игрока</span>
           </button>
         </div>
-        <div class="title-hint">iPhone • Android • ПК — играйте вместе по сети или на одном экране</div>
+        <div class="title-hint">Два или три игрока на одном компьютере</div>
       </div>
+    </div>
+
+    <div id="screen-setup" class="overlay hidden">
+      <section class="card">
+        <div class="card-header">
+          <h2 id="setup-title">Против ботов</h2>
+          <button id="setup-back" class="icon-close" aria-label="Назад">✕</button>
+        </div>
+        <div id="local-rules" class="rules">
+          <label id="bot-count">Соперники
+            <select id="local-bots">
+              <option value="1">1 бот</option><option value="2">2 бота</option><option value="3">3 бота</option>
+            </select>
+          </label>
+        </div>
+        <div id="setup-info" class="room-controls-info"></div>
+        <button id="btn-local-start" class="primary-btn">Начать бой</button>
+      </section>
+    </div>
+
+    <div id="screen-results" class="overlay hidden">
+      <section class="card results-card">
+        <div class="winner-mark">Победитель</div>
+        <h2 id="winner-name"></h2>
+        <div id="match-info"></div>
+        <table class="score-table">
+          <thead><tr><th>Игрок</th><th>Победы</th><th>Подбито</th><th>Свой огонь</th><th>Рикошет</th></tr></thead>
+          <tbody id="results-body"></tbody>
+        </table>
+        <div id="match-medals"></div>
+        <div class="stat-key">Свой огонь — гибель от своего оружия. Рикошет — максимум отскоков при попадании в соперника.</div>
+        <button id="btn-rematch" class="primary-btn">Реванш</button>
+        <button id="btn-results-room" class="secondary-btn">Вернуться в комнату</button>
+        <button id="btn-results-leave" class="text-btn">В меню</button>
+      </section>
     </div>
 
     <!-- ONLINE LOBBY BROWSER -->
@@ -131,6 +172,7 @@
           <span class="touch-only">Телефон: <b>ведите пальцем по экрану</b> для движения, <b>кнопка справа</b> — огонь</span>
         </div>
 
+        <div id="room-rules" class="rules"></div>
         <div id="host-controls" class="room-actions hidden">
           <div class="bot-row">
             <button id="btn-add-bot" class="secondary-btn small-btn" type="button">+ Добавить бота</button>
@@ -175,10 +217,11 @@
           <button id="btn-custom-close" class="icon-close" type="button" aria-label="Закрыть">✕</button>
         </div>
 
-        <div class="custom-desc">
-          По умолчанию используется классический минималистичный стиль <b>AZ v2.1</b>. Здесь можно переключить внешний вид танков и бонусов под себя.
-        </div>
-
+        <label class="view-option"><input id="original-view" type="checkbox"> Оригинальный AZ v2.1</label>
+        <div class="custom-desc">Оригинальный вид возвращает классические танки и бонусы, скрывает подсказки и отключает сигнал готовности.</div>
+        <div id="visual-options">
+        <label class="view-option"><input id="show-trail" type="checkbox"> Цветной след своей пули</label>
+        <label class="view-option"><input id="ready-sound" type="checkbox"> Звук готовности пушки</label>
         <div class="custom-group">
           <div class="custom-label">Стиль танков (поле, HUD и заставка)</div>
           <div class="seg-control" id="seg-tanks">
@@ -195,6 +238,7 @@
           </div>
         </div>
 
+        </div>
         <div class="custom-footer">
           <button id="btn-custom-reset" class="text-btn" type="button">Сбросить (Классика)</button>
           <button id="btn-custom-done" class="primary-btn small-primary" type="button">Готово</button>

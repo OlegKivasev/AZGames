@@ -1,5 +1,5 @@
 import {
-  DT,
+  DT, BOT_LEVELS, classicRules,
   TANK_LENGTH_RATIO,
   TANK_WIDTH_RATIO,
   BULLET_RADIUS_RATIO,
@@ -54,7 +54,11 @@ import {
 } from './physics.js';
 
 export class AZGameEngine {
-  constructor() {
+  constructor(options) {
+    this.rules = classicRules(options);
+    this.winnerId = null;
+    this.ties = 0;
+    this.botLevel = BOT_LEVELS[this.rules.difficulty];
     this.players = []; // { id, slot, name, colorIdx, score, isBot, connected }
     this.maze = null;
     this.tanks = new Map(); // playerId -> tank state
@@ -73,13 +77,18 @@ export class AZGameEngine {
 
   setPlayers(playerList) {
     // Preserve scores if players stay across rounds
-    const oldScores = new Map(this.players.map((p) => [p.id, p.score]));
+    const previous = new Map(this.players.map(p => [p.id, p]));
     this.players = playerList.map((p, idx) => ({
       id: p.id,
       slot: p.slot !== undefined ? p.slot : idx,
       name: p.name || `Игрок ${(p.slot !== undefined ? p.slot : idx) + 1}`,
       colorIdx: (p.colorIdx !== undefined ? p.colorIdx : idx) % PLAYER_COLORS.length,
-      score: p.score !== undefined ? p.score : (oldScores.get(p.id) || 0),
+      score: p.score !== undefined ? p.score : (previous.get(p.id)?.score || 0),
+      kills: previous.get(p.id)?.kills || 0,
+      selfKills: previous.get(p.id)?.selfKills || 0,
+      streak: previous.get(p.id)?.streak || 0,
+      bestStreak: previous.get(p.id)?.bestStreak || 0,
+      bestBounce: previous.get(p.id)?.bestBounce || 0,
       isBot: !!p.isBot,
       connected: p.connected !== false,
     }));
@@ -96,7 +105,7 @@ export class AZGameEngine {
       slot: this.players.length,
       name: player.name || `Игрок ${this.players.length + 1}`,
       colorIdx,
-      score: 0,
+      score: 0, kills: 0, selfKills: 0, bestBounce: 0, streak: 0, bestStreak: 0,
       isBot: !!player.isBot,
       connected: true,
     });
@@ -176,7 +185,9 @@ export class AZGameEngine {
           repathTimer: 0,
           path: null,
           wanderAngle: angle,
-          shootCooldown: 0.6,
+          shootCooldown: this.botLevel.reaction,
+          scanTimer: 0,
+          dodge: null,
         },
       });
     });
@@ -216,7 +227,7 @@ export class AZGameEngine {
   }
 
   step(dt = DT) {
-    if (!this.maze) return;
+    if (!this.maze || this.winnerId !== null) return;
     this.time += dt;
 
     const cs = this.maze.cellSize;
@@ -355,7 +366,17 @@ export class AZGameEngine {
     }
   }
 
+  _canFire(tank) {
+    if (!tank.alive || this.winnerId !== null) return false;
+    if (tank.activeFragId && this.bullets.some(b => b.id === tank.activeFragId)) return true;
+    if (tank.fireCooldown > 0) return false;
+    if (tank.weapon === 'missile') return tank.weaponLoaded;
+    if (tank.weapon !== 'normal' && !tank.gatlingRemaining) return true;
+    return this.bullets.filter(b => b.ownerId === tank.id && b.kind === 'normal').length < MAX_NORMAL_BULLETS;
+  }
+
   _handleTankFire(tank, cs, halfLen) {
+    if (!this._canFire(tank)) return;
     // Special case: if tank has an active Frag Bomb in flight, pressing fire again DETONATES it!
     if (tank.activeFragId) {
       const idx = this.bullets.findIndex((b) => b.id === tank.activeFragId);
@@ -369,8 +390,6 @@ export class AZGameEngine {
         tank.activeFragId = null;
       }
     }
-
-    if (tank.fireCooldown > 0) return;
 
     const muzzleDist = halfLen * 0.92;
     const mx = tank.x + Math.cos(tank.angle) * muzzleDist;
@@ -443,18 +462,7 @@ export class AZGameEngine {
       return;
     }
 
-    // If tank has empty missile prongs, wait until missile ends or let it fire normal?
-    // In AZ v2.1, once the homing missile explodes/expires, tank reverts to normal cannon.
-    if (tank.weapon === 'missile' && !tank.weaponLoaded) {
-      return;
-    }
-
     // Standard Cannon
-    const activeNormalCount = this.bullets.filter(
-      (b) => b.ownerId === tank.id && b.kind === 'normal'
-    ).length;
-    if (activeNormalCount >= MAX_NORMAL_BULLETS) return;
-
     const speed = BULLET_SPEED * cs;
     this.bullets.push({
       id: this.nextEntityId++,
@@ -522,7 +530,7 @@ export class AZGameEngine {
 
     // Check every segment against every alive tank!
     const finalPoints = [rawPoints[0]];
-    const hitTankIds = new Set();
+    const hitTankIds = new Map();
 
     for (let i = 0; i < rawPoints.length - 1; i++) {
       const p1 = rawPoints[i];
@@ -535,7 +543,7 @@ export class AZGameEngine {
         if (i === 0 && target.id === tank.id) continue;
         const hitT = segmentHitsTank(p1.x, p1.y, p2.x, p2.y, target, halfLen, halfWid, cs * 0.025);
         if (hitT !== null) {
-          hitTankIds.add(target.id);
+          if (!hitTankIds.has(target.id)) hitTankIds.set(target.id, i);
         }
       }
     }
@@ -555,8 +563,8 @@ export class AZGameEngine {
       points: finalPoints,
     });
 
-    for (const victimId of hitTankIds) {
-      this._killTank(victimId);
+    for (const [victimId, bounces] of hitTankIds) {
+      this._killTank(victimId, tank.id, bounces);
     }
   }
 
@@ -707,10 +715,10 @@ export class AZGameEngine {
           if (b.kind === 'frag_bomb') {
             const owner = this.tanks.get(b.ownerId);
             if (owner && owner.activeFragId === b.id) owner.activeFragId = null;
-            this._killTank(tank.id);
+            this._killTank(tank.id, b.ownerId, b.bounces);
             this._detonateFragBomb(b, cs);
           } else {
-            this._killTank(tank.id);
+            this._killTank(tank.id, b.ownerId, b.bounces);
           }
           break;
         }
@@ -793,7 +801,7 @@ export class AZGameEngine {
         if (tank.id === m.ownerId && m.age < MISSILE_SELF_ARM_DELAY) continue;
         if (circleHitsTank(m.x, m.y, cs * 0.08, tank, halfLen, halfWid)) {
           this._expireMissile(i);
-          this._killTank(tank.id);
+          this._killTank(tank.id, m.ownerId);
           break;
         }
       }
@@ -834,9 +842,17 @@ export class AZGameEngine {
     this.events.push({ type: 'missile_explode', x: m.x, y: m.y, colorIdx: m.colorIdx });
   }
 
-  _killTank(playerId) {
+  _killTank(playerId, ownerId, bounces = 0) {
     const tank = this.tanks.get(playerId);
     if (!tank || !tank.alive) return;
+    const shooter = this.players.find(p => p.id === ownerId);
+    if (shooter) {
+      if (playerId === ownerId) shooter.selfKills++;
+      else {
+        shooter.kills++;
+        shooter.bestBounce = Math.max(shooter.bestBounce, bounces);
+      }
+    }
     tank.alive = false;
     tank.gatlingRemaining = 0;
 
@@ -865,6 +881,10 @@ export class AZGameEngine {
       } else {
         this.roundEndTimer -= dt;
         if (this.roundEndTimer <= 0) {
+          for (const p of this.players) {
+            p.streak = p.id === aliveTanks[0]?.id ? p.streak + 1 : 0;
+            p.bestStreak = Math.max(p.bestStreak, p.streak);
+          }
           if (aliveTanks.length === 1) {
             const winner = this.players.find((p) => p.id === aliveTanks[0].id);
             if (winner) {
@@ -875,14 +895,62 @@ export class AZGameEngine {
                 colorIdx: winner.colorIdx,
                 score: winner.score,
               });
+              if (this.rules.wins && winner.score >= this.rules.wins) {
+                this.winnerId = winner.id;
+                this.roundEndTimer = null;
+                return;
+              }
             }
           } else {
+            this.ties++;
             this.events.push({ type: 'round_tie' });
           }
           this.startNewRound();
         }
       }
     }
+  }
+
+  // Predict nearby projectiles on copies, including rebounds. Only simulate
+  // steering alternatives when the current position is actually threatened.
+  _findDodge(tank) {
+    const cs = this.maze.cellSize;
+    const hl = cs * TANK_LENGTH_RATIO / 2, hw = cs * TANK_WIDTH_RATIO / 2;
+    const { horizon } = this.botLevel;
+    const step = 2 * DT;
+    const threats = [];
+    let incoming = false;
+    for (const b of this.bullets) {
+      if (Math.hypot(b.x - tank.x, b.y - tank.y) > cs * 0.45 + horizon * Math.hypot(b.vx, b.vy)) continue;
+      const shot = { ...b };
+      for (let k = 1; k * step <= Math.min(horizon, b.ttl); k++) {
+        if (stepBulletWithBounce(shot, this.maze, step).bounced) shot.bounces++;
+        if (b.ownerId === tank.id && b.kind !== 'shrapnel' &&
+            b.age + k * step < (shot.bounces ? 0.05 : BULLET_SELF_GRACE)) continue;
+        (threats[k] ??= []).push({ x: shot.x, y: shot.y, radius: shot.radius });
+        if (circleHitsTank(shot.x, shot.y, shot.radius, tank, hl, hw)) incoming = true;
+      }
+    }
+    if (!incoming) return null;
+    let best = null, longest = 0;
+    for (const forward of [true, false]) {
+      for (const turn of [0, -1, 1]) {
+        const pose = { x: tank.x, y: tank.y, angle: tank.angle };
+        const distance = (forward ? TANK_FORWARD_SPEED : -TANK_REVERSE_SPEED) * cs * step;
+        const move = { forward, backward: !forward, left: turn < 0, right: turn > 0 };
+        let k = 1;
+        for (; k < threats.length; k++) {
+          pose.angle += turn * TANK_TURN_SPEED * step;
+          pose.x += Math.cos(pose.angle) * distance;
+          pose.y += Math.sin(pose.angle) * distance;
+          resolveTankWalls(pose, this.maze, hl, hw);
+          if (threats[k]?.some(b => circleHitsTank(b.x, b.y, b.radius, pose, hl, hw))) break;
+        }
+        if (k === threats.length) return move;
+        if (k > longest) { longest = k; best = move; }
+      }
+    }
+    return best;
   }
 
   /**
@@ -893,6 +961,14 @@ export class AZGameEngine {
     const bs = tank.botState;
     bs.repathTimer -= dt;
     bs.shootCooldown -= dt;
+
+    // Keep dodging during the four-second scoring window.
+    bs.scanTimer -= dt;
+    if (bs.scanTimer <= 0) {
+      bs.scanTimer = this.botLevel.scan;
+      bs.dodge = this._findDodge(tank);
+    }
+    if (bs.dodge) return bs.dodge;
 
     // Pick closest alive enemy
     let target = null;
@@ -935,7 +1011,15 @@ export class AZGameEngine {
 
     let aimX = target.x;
     let aimY = target.y;
-    if (bs.path && bs.path.length >= 2) {
+    // Don't wait for a bonus behind a nearby enemy, or stop at the
+    // wrong side of a wall just because the target is physically close.
+    let inSight = false;
+    if (bestDist <= cs * 1.15) {
+      const angle = Math.atan2(target.y - tank.y, target.x - tank.x);
+      const end = traceLaserRay(tank.x, tank.y, angle, this.maze, 0, bestDist).at(-1);
+      inSight = Math.hypot(end.x - target.x, end.y - target.y) < 1;
+    }
+    if (!inSight && bs.path && bs.path.length >= 2) {
       aimX = (bs.path[1].c + 0.5) * cs;
       aimY = (bs.path[1].r + 0.5) * cs;
     }
@@ -944,15 +1028,23 @@ export class AZGameEngine {
     const diff = angleDiff(tank.angle, desiredAngle);
     if (diff < -0.1) input.left = true;
     else if (diff > 0.1) input.right = true;
-    if (Math.abs(diff) < 0.85 && bestDist > cs * 0.9) input.forward = true;
+    const missed = tank.weapon === 'normal' && this.bullets.some(
+      b => b.ownerId === tank.id && b.kind === 'normal' && b.age > 0.55
+    );
+    if (missed && inSight && bestDist <= cs * 0.9) {
+      // A clear line for a ray may still clip a corner with a full-width shell.
+      input.backward = true;
+    } else if (Math.abs(diff) < 0.85 && (!inSight || bestDist > cs * 0.9)) {
+      input.forward = true;
+    }
 
-    // Check if raycast from barrel hits enemy (up to 1 bounce!) and doesn't hit self
-    if (bs.shootCooldown <= 0) {
+    // Check the shot from the actual muzzle, including level-specific reflections.
+    if (bs.shootCooldown <= 0 && this._canFire(tank)) {
       const halfLen = cs * TANK_LENGTH_RATIO * 0.5;
       const halfWid = cs * TANK_WIDTH_RATIO * 0.5;
-      const mx = tank.x + Math.cos(tank.angle) * (halfLen + cs * 0.13);
-      const my = tank.y + Math.sin(tank.angle) * (halfLen + cs * 0.13);
-      const pts = traceLaserRay(mx, my, tank.angle, this.maze, tank.weapon === 'laser' ? 3 : 1, cs * 5.5);
+      const mx = tank.x + Math.cos(tank.angle) * (halfLen * 0.92);
+      const my = tank.y + Math.sin(tank.angle) * (halfLen * 0.92);
+      const pts = traceLaserRay(mx, my, tank.angle, this.maze, this.botLevel.bounces + (tank.weapon === 'laser' ? 2 : 0), cs * 5.5);
 
       let seesEnemy = false;
       let hitsSelf = false;
@@ -961,7 +1053,7 @@ export class AZGameEngine {
           hitsSelf = true;
           break;
         }
-        if (segmentHitsTank(pts[i].x, pts[i].y, pts[i + 1].x, pts[i + 1].y, target, halfLen, halfWid, 6) !== null) {
+        if (segmentHitsTank(pts[i].x, pts[i].y, pts[i + 1].x, pts[i + 1].y, target, halfLen, halfWid, this.botLevel.aimPad) !== null) {
           seesEnemy = true;
           break;
         }
@@ -969,7 +1061,7 @@ export class AZGameEngine {
 
       if ((seesEnemy && !hitsSelf) || (tank.weapon === 'missile' && tank.weaponLoaded && bestDist < cs * 5)) {
         input.firePressed = true;
-        bs.shootCooldown = 0.65 + Math.random() * 0.45;
+        bs.shootCooldown = this.botLevel.reaction + Math.random() * 0.45;
       }
     }
 
@@ -1012,12 +1104,19 @@ export class AZGameEngine {
   getSnapshot() {
     return {
       roundNumber: this.roundNumber,
+      rules: this.rules,
+      winnerId: this.winnerId,
+      ties: this.ties,
       roundEndTimer: this.roundEndTimer,
       players: this.players.map((p) => ({
         id: p.id,
         name: p.name,
         colorIdx: p.colorIdx,
         score: p.score,
+        kills: p.kills,
+        selfKills: p.selfKills,
+        bestBounce: p.bestBounce,
+        bestStreak: p.bestStreak,
         isBot: p.isBot,
         connected: p.connected,
       })),
@@ -1028,6 +1127,7 @@ export class AZGameEngine {
         y: Math.round(t.y * 10) / 10,
         angle: Math.round(t.angle * 1000) / 1000,
         alive: t.alive,
+        canFire: this._canFire(t),
         weapon: t.weapon,
         hudWeapon: t.hudWeapon,
         weaponLoaded: t.weaponLoaded,

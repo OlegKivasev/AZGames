@@ -1,10 +1,11 @@
 import { AZGameEngine } from '/shared/engine.js';
-import { DT, PLAYER_COLORS } from '/shared/constants.js';
+import { DT, PLAYER_COLORS, WIN_LIMITS } from '/shared/constants.js';
 import { SoundEngine } from './audio.js';
 import { AZRenderer } from './renderer.js';
 import { InputManager } from './controls.js';
 import { NetClient } from './net.js';
 
+const $ = id => document.getElementById(id);
 const canvas = document.getElementById('game-canvas');
 const screenTitle = document.getElementById('screen-title');
 const screenOnline = document.getElementById('screen-online');
@@ -46,7 +47,7 @@ const sound = new SoundEngine();
 const renderer = new AZRenderer(canvas);
 
 // Visual customization settings (strictly defaults to Classic AZ v2.1)
-const DEFAULT_SKIN = { tanks: 'classic', powerups: 'classic' };
+const DEFAULT_SKIN = { tanks: 'classic', powerups: 'classic', original: false, trail: true, chime: true };
 let skinSettings = loadSkinSettings();
 renderer.setSkin(skinSettings);
 
@@ -56,6 +57,9 @@ function loadSkinSettings() {
     if (!raw) return { ...DEFAULT_SKIN };
     const parsed = JSON.parse(raw);
     return {
+      original: parsed.original === true,
+      trail: parsed.trail !== false,
+      chime: parsed.chime !== false,
       tanks: parsed.tanks === 'hd' ? 'hd' : 'classic',
       powerups: parsed.powerups === 'hd' ? 'hd' : 'classic',
     };
@@ -66,6 +70,9 @@ function loadSkinSettings() {
 
 function applySkinSettings(next) {
   skinSettings = {
+    original: !!next.original,
+    trail: next.trail !== false,
+    chime: next.chime !== false,
     tanks: next.tanks === 'hd' ? 'hd' : 'classic',
     powerups: next.powerups === 'hd' ? 'hd' : 'classic',
   };
@@ -77,6 +84,10 @@ function applySkinSettings(next) {
 }
 
 function syncCustomizeUi() {
+  $('original-view').checked = skinSettings.original;
+  $('visual-options').classList.toggle('hidden', skinSettings.original);
+  $('show-trail').checked = skinSettings.trail;
+  $('ready-sound').checked = skinSettings.chime;
   segTanks.querySelectorAll('.seg-btn').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.value === skinSettings.tanks);
   });
@@ -85,6 +96,10 @@ function syncCustomizeUi() {
   });
 }
 syncCustomizeUi();
+
+for (const [id, key] of [['original-view', 'original'], ['show-trail', 'trail'], ['ready-sound', 'chime']]) {
+  $(id).onchange = () => applySkinSettings({ ...skinSettings, [key]: $(id).checked });
+}
 
 // App state
 let screen = 'title'; // 'title' | 'local_ready' | 'local_play' | 'online_lobby' | 'online_room' | 'online_play'
@@ -151,6 +166,13 @@ const net = new NetClient({
         net.send({ type: 'join_room', code, name: inputPlayerName.value });
       }
     } else {
+      if (currentRoom && screen.startsWith('online_')) {
+        currentRoom = null;
+        updateUrlRoomCode(null);
+        closeCustomizeModal();
+        setScreen('online_lobby');
+        showToast('Связь потеряна. Войдите в комнату снова.');
+      }
       connStatus.textContent = 'Переподключение к серверу...';
       connStatus.className = 'conn-status err';
     }
@@ -162,17 +184,22 @@ const net = new NetClient({
 
 function setScreen(next) {
   screen = next;
+  readiness.clear();
+  $('match-status').classList.add('hidden');
+  $('screen-setup').classList.toggle('hidden', next !== 'setup');
+  $('screen-results').classList.toggle('hidden', !next.endsWith('_results'));
+  const single = next === 'solo_play' || next === 'online_play';
   screenTitle.classList.toggle('hidden', next !== 'title');
   screenOnline.classList.toggle('hidden', next !== 'online_lobby');
   screenRoom.classList.toggle('hidden', next !== 'online_room');
 
   const inPlayOrReady =
-    next === 'local_ready' || next === 'local_play' || next === 'online_play';
+    next === 'local_ready' || next === 'local_play' || single;
   topBar.classList.toggle('hidden', !inPlayOrReady);
   onlineBadge.classList.toggle('hidden', next !== 'online_play');
   btnCustomizeTitle.classList.toggle('hidden', next !== 'title');
 
-  const showMobile = next === 'online_play' && inputManager.shouldShowMobileControls();
+  const showMobile = single && inputManager.shouldShowMobileControls();
   mobileControls.classList.toggle('hidden', !showMobile);
 
   // Hide system cursor only in Local 3P mode (custom + and o crosshair takes over)
@@ -182,7 +209,7 @@ function setScreen(next) {
     inputManager.setMode('local_ready', handleLocalReadyTrigger);
   } else if (next === 'local_play') {
     inputManager.setMode('local_play');
-  } else if (next === 'online_play') {
+  } else if (single) {
     inputManager.setMode('online_play');
     updateMobileButtonColor();
   } else {
@@ -223,23 +250,19 @@ function handleLocalReadyTrigger(idx) {
 }
 
 function startLocalMatch() {
-  localEngine = new AZGameEngine();
   const players = [];
   for (let i = 0; i < localPlayerCount; i++) {
     players.push({
       id: `local_${i + 1}`,
       slot: i,
-      name: `Player ${i + 1}`,
+      name: PLAYER_COLORS[i].name,
       colorIdx: i,
       score: 0,
       isBot: false,
       connected: true,
     });
   }
-  localEngine.setPlayers(players);
-  localEngine.startNewRound();
-  renderer.handleEvents(localEngine.drainEvents(), sound);
-  setScreen('local_play');
+  beginLocal(players, 'local_play');
 }
 
 // === ONLINE FLOW ===
@@ -281,7 +304,7 @@ function handleServerMessage(msg) {
       if (currentRoom.state === 'playing' && msg.maze && msg.snapshot) {
         onlineMaze = msg.maze;
         onlineSnapshot = msg.snapshot;
-        roomCodePill.textContent = `КОМНАТА ${currentRoom.code}`;
+        roomCodePill.textContent = currentRoom.code;
         renderer.clearRoundVfx();
         setScreen('online_play');
       } else {
@@ -292,6 +315,7 @@ function handleServerMessage(msg) {
 
     case 'room_update':
       currentRoom = msg.room;
+      if (screen === 'online_results') updateRematch();
       if (screen === 'online_room') {
         renderRoomScreen();
       }
@@ -301,7 +325,7 @@ function handleServerMessage(msg) {
       currentRoom = msg.room;
       onlineMaze = msg.maze;
       onlineSnapshot = msg.snapshot;
-      roomCodePill.textContent = `КОМНАТА ${currentRoom.code}`;
+      roomCodePill.textContent = currentRoom.code;
       renderer.clearRoundVfx();
       renderer.handleEvents(msg.events || [], sound);
       setScreen('online_play');
@@ -313,21 +337,23 @@ function handleServerMessage(msg) {
         for (const ev of msg.events) {
           if (ev.type === 'round_start') {
             if (ev.maze) onlineMaze = ev.maze;
+            readiness.clear();
             inputManager.resetEdges();
           }
         }
         renderer.handleEvents(msg.events, sound);
       }
-      // Update mobile fire button state if our tank has an active frag bomb to detonate
-      if (screen === 'online_play' && onlineSnapshot) {
-        const myTank = (onlineSnapshot.tanks || []).find((t) => t.id === myPlayerId);
-        const canDetonate = !!(myTank && myTank.alive && myTank.hasActiveFrag);
-        btnMobileFire.classList.toggle('detonate', canDetonate);
-        mobileFireLabel.textContent = canDetonate ? 'ВЗРЫВ!' : 'ОГОНЬ';
-      }
+      break;
+
+    case 'match_over':
+      currentRoom = msg.room;
+      onlineSnapshot = msg.snapshot;
+      renderer.handleEvents(msg.events || [], sound);
+      showResults(onlineSnapshot, true);
       break;
 
     case 'returned_to_lobby':
+      closeCustomizeModal();
       if (msg.reason) showToast(msg.reason);
       if (currentRoom) {
         currentRoom.state = 'lobby';
@@ -337,6 +363,7 @@ function handleServerMessage(msg) {
       break;
 
     case 'left_room':
+      closeCustomizeModal();
       currentRoom = null;
       onlineMaze = null;
       onlineSnapshot = null;
@@ -384,7 +411,7 @@ function renderRoomsList(rooms) {
 
     const metaEl = document.createElement('div');
     metaEl.className = 'room-item-meta';
-    metaEl.textContent = `${r.playersCount}/${r.maxPlayers} игроков • ${r.state === 'playing' ? 'Идёт бой' : 'В лобби'}`;
+    metaEl.textContent = `${r.playersCount}/${r.maxPlayers} игроков • ${r.state === 'playing' ? 'Идёт бой' : 'В лобби'} • ${r.wins ? 'До ' + r.wins : 'Без лимита'}`;
 
     info.appendChild(codeEl);
     info.appendChild(metaEl);
@@ -438,6 +465,9 @@ function renderRoomScreen() {
   }
 
   const isHost = currentRoom.hostId === myPlayerId;
+  roomRules.wins.value = String(currentRoom.rules.wins);
+  roomRules.difficulty.value = currentRoom.rules.difficulty;
+  roomRules.wins.disabled = roomRules.difficulty.disabled = !isHost;
   hostControls.classList.toggle('hidden', !isHost);
   guestWaitMsg.classList.toggle('hidden', isHost);
 
@@ -491,10 +521,165 @@ function sendOnlineInputNow(force = false) {
   }
 }
 
+const levels = { easy: 'Лёгкая', normal: 'Средняя', hard: 'Сложная' };
+
+function addSelect(parent, id, label, options, value) {
+  const row = document.createElement('label');
+  row.textContent = label;
+  const select = document.createElement('select');
+  select.id = id;
+  for (const [key, name] of options) select.add(new Option(name, key));
+  select.value = String(value);
+  row.appendChild(select);
+  $(parent).appendChild(row);
+  return select;
+}
+
+function ruleControls(prefix) {
+  const target = prefix + '-rules';
+  const wins = addSelect(target, prefix + '-wins', 'Побед для выигрыша',
+    WIN_LIMITS.map(n => [n, n ? String(n) : 'Без лимита']), 5);
+  const difficulty = addSelect(target, prefix + '-difficulty', 'Сложность ботов', Object.entries(levels), 'normal');
+  return {
+    wins, difficulty,
+    read: () => ({ wins: Number(wins.value), difficulty: difficulty.value }),
+  };
+}
+
+const setupRules = ruleControls('local');
+const roomRules = ruleControls('room');
+$('room-rules').addEventListener('change', () => {
+  net.send({ type: 'set_rules', rules: roomRules.read() });
+});
+
+function openSetup(count) {
+  sound.unlock();
+  localPlayerCount = count;
+  const solo = count === 1;
+  $('setup-title').textContent = solo ? 'Против ботов' : count + ' игрока на одном экране';
+  $('bot-count').classList.toggle('hidden', !solo);
+  setupRules.difficulty.parentElement.classList.toggle('hidden', !solo);
+  $('setup-info').textContent = solo
+    ? (inputManager.isTouchDevice ? 'Ведите пальцем для движения. Огонь справа.' : 'WASD или стрелки — движение. Пробел или ЛКМ — огонь.')
+    : 'В первом раунде подтвердите готовность клавишами огня каждого игрока.';
+  if (!skinSettings.original) $('setup-info').textContent += '\nТочка у танка закрашена, когда можно стрелять.';
+  setScreen('setup');
+}
+
+function startSolo() {
+  myColorIdx = 0;
+  const players = [{ id: 'solo', name: 'Танкист' }];
+  for (let n = 1; n <= Number($('local-bots').value); n++) {
+    players.push({ id: 'bot_' + n, isBot: true, name: 'Бот ' + n });
+  }
+  beginLocal(players, 'solo_play');
+}
+
+function beginLocal(players, mode) {
+  localEngine = new AZGameEngine(setupRules.read());
+  localEngine.setPlayers(players);
+  localEngine.startNewRound();
+  localAcc = 0;
+  renderer.handleEvents(localEngine.drainEvents(), sound);
+  setScreen(mode);
+}
+
+function showResults(snapshot, online) {
+  closeCustomizeModal();
+  setScreen(online ? 'online_results' : 'local_results');
+  const players = [...snapshot.players].sort((a,b) => b.score - a.score || b.kills - a.kills);
+  const winner = players.find(p => p.id === snapshot.winnerId);
+  $('winner-name').textContent = winner.name;
+  $('winner-name').style.color = PLAYER_COLORS[winner.colorIdx].dark;
+  $('match-info').textContent = 'Раундов — ' + snapshot.roundNumber + '   /   Ничьих — ' + snapshot.ties;
+  const medals = $('match-medals');
+  medals.replaceChildren();
+  for (const [field, title] of [['bestBounce', 'Лучший рикошет'], ['bestStreak', 'Серия побед']]) {
+    const record = Math.max(...players.map(p => p[field]));
+    if (!record) continue;
+    const names = players.filter(p => p[field] === record).map(p => p.name);
+    const medal = document.createElement('div');
+    medal.textContent = title + ' ×' + record + ' — ' + names.join(', ');
+    medals.appendChild(medal);
+  }
+  const body = $('results-body');
+  body.replaceChildren();
+  for (const player of players) {
+    const row = body.insertRow();
+    row.style.setProperty('--tank', PLAYER_COLORS[player.colorIdx].main);
+    for (const value of [player.name, player.score, player.kills, player.selfKills, player.bestBounce]) {
+      row.insertCell().textContent = value;
+    }
+  }
+  updateRematch();
+}
+
+function updateRematch() {
+  const online = screen === 'online_results';
+  const btn = $('btn-rematch');
+  btn.disabled = online && currentRoom.votes.includes(myPlayerId);
+  btn.textContent = btn.disabled ? 'Ждём игроков' : 'Реванш';
+  if (online) btn.textContent += '  ' + currentRoom.votes.length + '/' + currentRoom.players.filter(p => !p.isBot).length;
+  $('btn-results-leave').textContent = online ? 'Выйти из комнаты' : 'В меню';
+  $('btn-results-room').classList.toggle('hidden', !online || currentRoom.hostId !== myPlayerId);
+}
+
+$('setup-back').onclick = () => setScreen('title');
+$('btn-local-start').onclick = () => localPlayerCount === 1 ? startSolo() : enterLocalReady(localPlayerCount);
+$('btn-rematch').onclick = () => {
+  if (screen === 'online_results') net.send({type:'rematch'});
+  else if (localPlayerCount === 1) startSolo();
+  else enterLocalReady(localPlayerCount);
+};
+$('btn-results-room').onclick = () => net.send({type:'return_to_lobby'});
+$('btn-results-leave').onclick = () => {
+  if (screen === 'online_results') net.send({type:'leave_room'});
+  else { localEngine = null; setScreen('title'); }
+};
+
+const readiness = new Map();
+function updateMatchHud(snapshot, playerId) {
+  const label = $('match-status');
+  const waiting = playerId && !snapshot.tanks.some(t => t.id === playerId);
+  const countdown = snapshot.roundEndTimer !== null;
+  const limit = snapshot.rules.wins ? 'До ' + snapshot.rules.wins : 'Без лимита';
+  const status = waiting ? 'Вход со следующего раунда' : countdown
+    ? 'До итога ' + Math.max(1, Math.ceil(snapshot.roundEndTimer)) + ' с'
+    : 'Раунд ' + snapshot.roundNumber + ' / ' + limit;
+  if (label.textContent !== status) label.textContent = status;
+  label.classList.toggle('hidden', skinSettings.original && !waiting);
+  label.classList.toggle('final', countdown);
+  for (const t of snapshot.tanks) {
+    if (playerId && t.id !== playerId) continue;
+    if (t.alive && t.canFire && readiness.get(t.id) === false && skinSettings.chime && !skinSettings.original) {
+      sound.playReadyKey();
+    }
+    readiness.set(t.id, t.canFire);
+    if (!playerId) continue;
+    const detonate = t.alive && t.hasActiveFrag;
+    btnMobileFire.classList.toggle('detonate', detonate);
+    btnMobileFire.classList.toggle('waiting', !t.canFire && !skinSettings.original);
+    const caption = detonate ? 'ВЗРЫВ!' : 'ОГОНЬ';
+    if (mobileFireLabel.textContent !== caption) mobileFireLabel.textContent = caption;
+  }
+}
+
+function renderSinglePlayer(maze, snapshot, id) {
+  const mobile = inputManager.shouldShowMobileControls();
+  mobileControls.classList.toggle('hidden', !mobile);
+  if (inputManager.hasSteeredTouch) touchSteerHint.classList.add('faded');
+  updateMatchHud(snapshot, id);
+  renderer.renderGame(maze, snapshot, {
+    isMobile: mobile, showNames: true, localPlayerId: id,
+    myColorIdx, touchJoystick: inputManager.touchJoy,
+  });
+}
+
 // === BUTTON BINDINGS ===
+$('btn-solo').onclick = () => openSetup(1);
 document.getElementById('btn-online').addEventListener('click', () => openOnlineLobby());
-document.getElementById('btn-local-2p').addEventListener('click', () => enterLocalReady(2));
-document.getElementById('btn-local-3p').addEventListener('click', () => enterLocalReady(3));
+document.getElementById('btn-local-2p').addEventListener('click', () => openSetup(2));
+document.getElementById('btn-local-3p').addEventListener('click', () => openSetup(3));
 
 document.getElementById('btn-online-back').addEventListener('click', () => {
   setScreen('title');
@@ -601,7 +786,7 @@ document.getElementById('btn-custom-reset').addEventListener('click', () => {
 
 function handleViewportChange() {
   renderer.resize();
-  if (screen === 'online_play') {
+  if (screen === 'online_play' || screen === 'solo_play') {
     mobileControls.classList.toggle('hidden', !inputManager.shouldShowMobileControls());
   }
 }
@@ -646,14 +831,17 @@ function frame(now) {
 
   if (screen === 'title') {
     renderer.renderTitleBackdrop(false);
-  } else if (screen === 'online_lobby' || screen === 'online_room') {
+  } else if (screen === 'setup' || screen.endsWith('_results') || screen === 'online_lobby' || screen === 'online_room') {
     renderer.renderTitleBackdrop(true);
   } else if (screen === 'local_ready') {
     renderer.renderLocalReadyScreen(localPlayerCount, localReadyState);
-  } else if (screen === 'local_play' && localEngine) {
-    const inputs = inputManager.getLocalInputs(renderer, localPlayerCount);
-    for (let i = 0; i < localPlayerCount; i++) {
-      localEngine.setInput(`local_${i + 1}`, inputs[i]);
+  } else if ((screen === 'local_play' || screen === 'solo_play') && localEngine) {
+    const solo = screen === 'solo_play';
+    if (solo) {
+      localEngine.setInput('solo', inputManager.getOnlineInput());
+    } else {
+      const inputs = inputManager.getLocalInputs(renderer, localPlayerCount);
+      inputs.forEach((value, i) => localEngine.setInput('local_' + (i + 1), value));
     }
     localAcc += dt;
     while (localAcc >= DT) {
@@ -661,36 +849,31 @@ function frame(now) {
       localAcc -= DT;
     }
     const localEvents = localEngine.drainEvents();
-    if (localEvents.some((ev) => ev.type === 'round_start')) {
+    if (localEvents.some(ev => ev.type === 'round_start')) {
       inputManager.resetEdges();
+      readiness.clear();
     }
     renderer.handleEvents(localEvents, sound);
-    renderer.renderGame(localEngine.serializeMaze(), localEngine.getSnapshot(), {
-      isMobile: false,
-      showNames: false,
-      mouseCrosshair: {
-        visible: localPlayerCount === 3 && inputManager.mouse.active,
-        x: inputManager.mouse.x,
-        y: inputManager.mouse.y,
-      },
-    });
+    const snapshot = localEngine.getSnapshot();
+    if (snapshot.winnerId !== null) {
+      showResults(snapshot, false);
+    } else if (solo) {
+      renderSinglePlayer(localEngine.serializeMaze(), snapshot, 'solo');
+    } else {
+      updateMatchHud(snapshot, null);
+      renderer.renderGame(localEngine.serializeMaze(), snapshot, {
+        isMobile: false,
+        showNames: false,
+        mouseCrosshair: {
+          visible: localPlayerCount === 3 && inputManager.mouse.active,
+          x: inputManager.mouse.x,
+          y: inputManager.mouse.y,
+        },
+      });
+    }
   } else if (screen === 'online_play') {
     sendOnlineInputNow(false);
-
-    // Ensure mobile fire button appears on touch devices or phones in both portrait & landscape
-    const shouldShowMobile = inputManager.shouldShowMobileControls();
-    mobileControls.classList.toggle('hidden', !shouldShowMobile);
-    if (inputManager.hasSteeredTouch && !touchSteerHint.classList.contains('faded')) {
-      touchSteerHint.classList.add('faded');
-    }
-
-    renderer.renderGame(onlineMaze, onlineSnapshot, {
-      isMobile: shouldShowMobile,
-      showNames: true,
-      localPlayerId: myPlayerId,
-      myColorIdx,
-      touchJoystick: inputManager.touchJoy,
-    });
+    renderSinglePlayer(onlineMaze, onlineSnapshot, myPlayerId);
   }
 
   requestAnimationFrame(frame);

@@ -48,11 +48,16 @@ export class AZRenderer {
       hullWidFraction: 0.9822,
     };
     this.sprites = null;
+    this.trails = new Map();
 
     this.resize();
   }
 
   setSkin(skin) {
+    this.original = !!skin?.original;
+    this.showTrail = !this.original && skin?.trail !== false;
+    this.trails.clear();
+    if (this.original) skin = null;
     this.skin = {
       tanks: skin?.tanks === 'hd' ? 'hd' : 'classic',
       powerups: skin?.powerups === 'hd' ? 'hd' : 'classic',
@@ -109,6 +114,7 @@ export class AZRenderer {
   }
 
   clearRoundVfx() {
+    this.trails.clear();
     this.smokePuffs = [];
     this.shards = [];
     this.scorches = [];
@@ -746,6 +752,7 @@ export class AZRenderer {
       rightPad = 24;
     }
 
+    if (!isCompactLandscape && this.viewW <= 640 && !this.original) topPad = Math.max(topPad, safeTop + 78);
     const availW = Math.max(120, this.viewW - leftPad - rightPad);
     const availH = Math.max(100, this.viewH - topPad - bottomPad);
 
@@ -833,9 +840,20 @@ export class AZRenderer {
       if (!tank.alive) continue;
       const isMe = opts.localPlayerId && tank.id === opts.localPlayerId;
       this._drawTopDownTank(ctx, tank, tankLen, tankWid, isMe);
+      if (!this.original && (!opts.localPlayerId || isMe)) {
+        const radius = Math.max(3.2 / scale, tankWid * 0.16);
+        ctx.beginPath();
+        ctx.arc(tank.x + tankLen * 0.52, tank.y - tankLen * 0.52, radius, 0, Math.PI * 2);
+        ctx.fillStyle = tank.canFire ? PLAYER_COLORS[tank.colorIdx].main : '#fff';
+        ctx.fill();
+        ctx.strokeStyle = '#222';
+        ctx.lineWidth = 1.4 / scale;
+        ctx.stroke();
+      }
     }
 
     // Bullets (normal, gatling, frag_bomb, shrapnel triangles)
+    if (this.showTrail) this._drawTrails(ctx, snapshot.bullets, opts);
     for (const b of snapshot.bullets) {
       this._drawBullet(ctx, b);
     }
@@ -1597,6 +1615,32 @@ export class AZRenderer {
       ctx.strokeRect(hl * 0.36 + mw * 0.58, -mh * 0.5, mw * 0.22, mh);
     }
     ctx.restore();
+  }
+
+  _drawTrails(ctx, bullets, opts) {
+    // Use observed positions so the tail follows corners after a ricochet.
+    const live = new Set();
+    ctx.save();
+    ctx.lineCap = 'round';
+    for (const b of bullets) {
+      if (b.kind !== 'normal' || (opts.localPlayerId && b.colorIdx !== opts.myColorIdx)) continue;
+      live.add(b.id);
+      const points = this.trails.get(b.id) || [];
+      if (points[points.length - 1]?.age !== b.age) points.push(b);
+      while (points[0].age < b.age - 0.14) points.shift();
+      this.trails.set(b.id, points);
+      ctx.strokeStyle = PLAYER_COLORS[b.colorIdx].main;
+      ctx.lineWidth = b.radius * 1.1;
+      for (let j = 1; j < points.length; j++) {
+        ctx.globalAlpha = 0.85 * j / points.length;
+        ctx.beginPath();
+        ctx.moveTo(points[j - 1].x, points[j - 1].y);
+        ctx.lineTo(points[j].x, points[j].y);
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
+    for (const id of this.trails.keys()) if (!live.has(id)) this.trails.delete(id);
   }
 
   _drawBullet(ctx, b) {

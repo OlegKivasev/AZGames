@@ -27,6 +27,9 @@ assert.strictEqual(engine.tanks.size, 2);
 // Fire normal bullet -> cap = 1 (aim into an open corridor so it doesn't instantly self-ricochet)
 const t1 = engine.tanks.get('p1');
 const t2 = engine.tanks.get('p2');
+// Keep the other tank out of the firing lane regardless of random spawns.
+t2.x = engine.maze.width - engine.maze.cellSize * 0.5;
+t2.y = engine.maze.height - engine.maze.cellSize * 0.5;
 t1.x = engine.maze.cellSize * 0.5;
 t1.y = engine.maze.cellSize * 0.5;
 t1.angle = !engine.maze.vWalls[0][1] ? 0 : Math.PI / 2;
@@ -67,6 +70,8 @@ for (let i = 0; i < 60; i++) engine.step(DT);
 console.log('✓ Homing missile spawn & BFS guidance verified');
 
 // Test Gatling Gun
+t1.x = engine.maze.width - engine.maze.cellSize * 0.5;
+t1.y = engine.maze.height - engine.maze.cellSize * 0.5;
 engine.missiles = [];
 engine.bullets = [];
 engine.roundEndTimer = null;

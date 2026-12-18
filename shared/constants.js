@@ -1,6 +1,19 @@
 // Shared constants for AZ (version 2.1) tank maze game
 
-export const VERSION = '2.1';
+export const VERSION = '2.2';
+
+export const WIN_LIMITS = [5, 10, 15, 0];
+export const BOT_LEVELS = {
+  easy:   { reaction: 0.9, scan: 0.16, horizon: 0.32, bounces: 0, aimPad: 10 },
+  normal: { reaction: 0.6, scan: 0.10, horizon: 0.46, bounces: 1, aimPad: 6 },
+  hard:   { reaction: 0.3, scan: 0.06, horizon: 0.62, bounces: 2, aimPad: 2 },
+};
+
+export function classicRules(options = {}) {
+  const wins = WIN_LIMITS.includes(options?.wins) ? options.wins : 5;
+  const difficulty = Object.keys(BOT_LEVELS).includes(options?.difficulty) ? options.difficulty : 'normal';
+  return { wins, difficulty };
+}
 
 export const TICK_RATE = 60;
 export const DT = 1 / TICK_RATE;
