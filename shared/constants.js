@@ -1,6 +1,6 @@
-// Shared constants for AZ (version 2.1) tank maze game
+// Shared constants for AZ (version 2.3) tank maze game
 
-export const VERSION = '2.2.1';
+export const VERSION = '2.3.0';
 
 export const MATCH_LIMITS = [5, 10, 15];
 export const BOT_LEVELS = {
@@ -9,12 +9,74 @@ export const BOT_LEVELS = {
   hard:   { reaction: 0.3, scan: 0.06, horizon: 0.62, bounces: 2, aimPad: 2 },
 };
 
+export const CLASSIC_WEAPONS = ['missile', 'gatling', 'laser', 'frag'];
+export const ARCADE_NEW_WEAPONS = [
+  'shield',
+  'mine',
+  'wallbreaker',
+  'teleport',
+  'magnet',
+  'invis',
+  'emp',
+  'hologram',
+  'boost',
+];
+export const ALL_WEAPONS = [...CLASSIC_WEAPONS, ...ARCADE_NEW_WEAPONS];
+
+export const WEAPON_META = {
+  missile:     { name: 'Ракета',        short: 'РАКЕТА',    color: '#e53935', classic: true,  desc: 'Самонаводящаяся ракета' },
+  gatling:     { name: 'Пулемёт',       short: 'ПУЛЕМЁТ',   color: '#d98a00', classic: true,  desc: 'Очередь из 16 пуль' },
+  laser:       { name: 'Лазер',         short: 'ЛАЗЕР',     color: '#0097a7', classic: true,  desc: 'Мгновенный рикошетный луч' },
+  frag:        { name: 'Бомба',         short: 'БОМБА',     color: '#f4511e', classic: true,  desc: 'Осколочный подрыв' },
+  shield:      { name: 'Энергощит',     short: 'ЩИТ',       color: '#1e88e5', classic: false, desc: 'Отражает 1 вражеский снаряд' },
+  mine:        { name: 'Мины',          short: 'МИНЫ',      color: '#546e7a', classic: false, desc: 'До 3 мин в проходах' },
+  wallbreaker: { name: 'Стенобой',      short: 'СТЕНОБОЙ',  color: '#8d6e63', classic: false, desc: 'Ломает внутреннюю стену' },
+  teleport:    { name: 'Телепорт',      short: 'ТЕЛЕПОРТ',  color: '#8e24aa', classic: false, desc: 'Прыжок через стену вперёд' },
+  magnet:      { name: 'Магнит пуль',   short: 'МАГНИТ',    color: '#d81b60', classic: false, desc: 'Искривляет вражеские пули' },
+  invis:       { name: 'Невидимость',   short: 'НЕВИДИМКА', color: '#455a64', classic: false, desc: 'Скрывает на 4с или до выстрела' },
+  emp:         { name: 'ЭМИ',           short: 'ЭМИ',       color: '#0288d1', classic: false, desc: 'Отключает оружие рядом' },
+  hologram:    { name: 'Голограмма',    short: 'ГОЛОГРАММА',color: '#00897b', classic: false, desc: 'Создаёт движущуюся копию' },
+  boost:       { name: 'Ускоритель',    short: 'РЫВОК',     color: '#ef6c00', classic: false, desc: 'Короткий рывок вперёд' },
+  golden:      { name: 'Золотая пушка', short: 'ЗОЛОТО',    color: '#d49a00', classic: false, desc: 'Щит + 3 стенобойных залпа' },
+};
+
+export const SPECIAL_ROUNDS = {
+  darkness:           { id: 'darkness',           name: 'Кромешная тьма',     desc: 'Видна только область вокруг своего танка' },
+  bullet_hell:        { id: 'bullet_hell',        name: 'Пулевой ад',         desc: 'До 5 обычных пуль одновременно' },
+  turbo:              { id: 'turbo',              name: 'Турборежим',         desc: 'Скорость танков +70%' },
+  double_shot:        { id: 'double_shot',        name: 'Двойной выстрел',    desc: 'Два снаряда за один выстрел' },
+  mini_tanks:         { id: 'mini_tanks',         name: 'Мини-танки',         desc: 'Танки и область попадания вдвое меньше' },
+  golden_crate:       { id: 'golden_crate',       name: 'Золотой ящик',       desc: 'Уникальное оружие в центре карты' },
+  ricochet_nightmare: { id: 'ricochet_nightmare', name: 'Рикошетный кошмар',  desc: 'Пули ускоряются после каждого отскока' },
+  roulette:           { id: 'roulette',           name: 'Рулетка',            desc: 'Каждые 5 секунд оружие всех меняется' },
+};
+
+export const SPECIAL_ROUND_IDS = Object.keys(SPECIAL_ROUNDS);
+
 export function classicRules(options = {}) {
   const difficulty = Object.keys(BOT_LEVELS).includes(options?.difficulty) ? options.difficulty : 'normal';
   // A fixed series counts draws. A win target counts only one player's victories.
-  if (MATCH_LIMITS.includes(options?.rounds)) return { rounds: options.rounds, difficulty };
-  if (options?.wins === 0 || MATCH_LIMITS.includes(options?.wins)) return { wins: options.wins, difficulty };
-  return { rounds: 5, difficulty };
+  let base;
+  if (MATCH_LIMITS.includes(options?.rounds)) base = { rounds: options.rounds, difficulty };
+  else if (options?.wins === 0 || MATCH_LIMITS.includes(options?.wins)) base = { wins: options.wins, difficulty };
+  else base = { rounds: 5, difficulty };
+
+  if (options?.mode !== 'arcade') return base;
+
+  const rawWeapons = Array.isArray(options.weapons)
+    ? [...new Set(options.weapons.filter((w) => ALL_WEAPONS.includes(w)))]
+    : [...ALL_WEAPONS];
+  const arcade = {
+    ...base,
+    mode: 'arcade',
+    weapons: rawWeapons,
+    startBonus: options.startBonus !== false,
+    destructibleWalls: options.destructibleWalls !== false,
+    specialRounds: options.specialRounds !== false,
+  };
+  if (options.localHotseat === true) arcade.localHotseat = true;
+  if (SPECIAL_ROUND_IDS.includes(options.forceSpecialRound)) arcade.forceSpecialRound = options.forceSpecialRound;
+  return arcade;
 }
 
 export const TICK_RATE = 60;
@@ -84,6 +146,48 @@ export const FRAG_BOMB_FUSE = 3.5;
 export const FRAG_SHRAPNEL_COUNT = 34;
 export const FRAG_SHRAPNEL_SPEED = 3.7;
 export const FRAG_SHRAPNEL_LIFETIME = 1.5;
+
+// Arcade Weapons & Mechanics
+export const DESTRUCTIBLE_WALL_HP = 3;
+export const DESTRUCTIBLE_WALL_CHANCE = 0.28;
+
+export const MINE_MAX_CHARGES = 3;
+export const MINE_ARM_DELAY = 0.85;
+export const MINE_TRIGGER_RATIO = 0.24;
+export const MINE_BLAST_RATIO = 0.42;
+export const MINE_LIFETIME = 30.0;
+
+export const WALLBREAKER_SPEED = 3.65;
+export const WALLBREAKER_RADIUS_RATIO = 0.085;
+export const WALLBREAKER_LIFETIME = 6.0;
+
+export const MAGNET_DURATION = 5.5;
+export const MAGNET_RADIUS_CELLS = 2.6;
+export const MAGNET_STRENGTH = 7.8;
+
+export const INVIS_DURATION = 4.0;
+
+export const EMP_RADIUS_CELLS = 3.2;
+export const EMP_DURATION = 3.5;
+
+export const HOLOGRAM_LIFETIME = 7.0;
+
+export const BOOST_DURATION = 0.24;
+export const BOOST_SPEED_MULT = 4.2;
+
+export const GOLDEN_AMMO = 3;
+export const GOLDEN_SHOT_SPEED = 4.1;
+export const GOLDEN_SHOT_LIFETIME = 5.0;
+
+// Special rounds
+export const SPECIAL_ROUND_INTERVAL = 5;
+export const BULLET_HELL_CAP = 5;
+export const TURBO_SPEED_MULT = 1.7;
+export const MINI_TANK_SCALE = 0.5;
+export const RICOCHET_SPEED_BOOST = 1.25;
+export const RICOCHET_MAX_MULT = 2.6;
+export const ROULETTE_INTERVAL = 5.0;
+export const DARKNESS_VISION_CELLS = 2.4;
 
 // Round transition delay (verified 4.0s in AZ v2.1)
 export const ROUND_END_DELAY = 4.0;

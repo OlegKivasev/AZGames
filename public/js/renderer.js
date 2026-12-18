@@ -1,13 +1,17 @@
 import {
   COLORS,
   PLAYER_COLORS,
+  WEAPON_META,
   TANK_LENGTH_RATIO,
   TANK_WIDTH_RATIO,
   POWERUP_SIZE_RATIO,
   LASER_PREVIEW_BOUNCES,
   LASER_MAX_LENGTH_CELLS,
+  DARKNESS_VISION_CELLS,
+  MAGNET_RADIUS_CELLS,
 } from '/shared/constants.js';
 import { traceLaserRay } from '/shared/physics.js';
+import { computeTeleportTarget } from '/shared/maze.js';
 
 export class AZRenderer {
   constructor(canvas) {
@@ -26,6 +30,11 @@ export class AZRenderer {
     this.scorches = []; // { x, y, r }
     this.hudSparks = []; // { playerId, particles: [{ox, oy, vx, vy, r, color, ttl, maxTtl}] }
     this.floatingLabels = []; // { x, y, text, color, ttl, maxTtl }
+    this.rings = []; // expanding shockwaves / teleport / shield / EMP rings
+    this.specialBanner = null; // { name, desc, ttl, maxTtl }
+    this.darkCanvas = document.createElement('canvas');
+    this.darkCtx = this.darkCanvas.getContext('2d');
+    this.animTime = 0;
 
     // Trailing hollow circle for Local 3P mouse crosshair
     this.trailMouseX = 0;
@@ -119,6 +128,8 @@ export class AZRenderer {
     this.shards = [];
     this.scorches = [];
     this.floatingLabels = [];
+    this.rings = [];
+    this.specialBanner = null;
   }
 
   screenToMaze(sx, sy) {
@@ -161,9 +172,76 @@ export class AZRenderer {
           break;
         case 'powerup_pickup':
           sound?.playPowerupPickup();
-          if (this.skin.powerups === 'hd') {
+          if (this.skin.powerups === 'hd' || !WEAPON_META[ev.powerupType]?.classic) {
             this._spawnPickupLabel(ev.x, ev.y, ev.powerupType);
           }
+          break;
+        case 'wall_update':
+          if (ev.destroyed) {
+            sound?.playWallBreak();
+            this._spawnWallDebris(ev.x, ev.y);
+          } else {
+            sound?.playBounce();
+            this._spawnSmokeBurst(ev.x, ev.y, 4, '#8d7b6b', 16);
+          }
+          break;
+        case 'shield_reflect':
+          sound?.playShieldReflect();
+          this.rings.push({ x: ev.x, y: ev.y, r: 8, maxR: 42, color: '#29b6f6', lineWidth: 4, ttl: 0.36, maxTtl: 0.36 });
+          break;
+        case 'mine_place':
+          sound?.playMinePlace();
+          break;
+        case 'mine_explode':
+          sound?.playExplosion(true);
+          this.scorches.push({ x: ev.x, y: ev.y, r: 18 });
+          this._spawnSmokeBurst(ev.x, ev.y, 12, '#333333', 36);
+          this.rings.push({ x: ev.x, y: ev.y, r: 6, maxR: 44, color: '#ff5722', lineWidth: 4, ttl: 0.34, maxTtl: 0.34 });
+          break;
+        case 'shoot_wallbreaker':
+          sound?.playFragLaunch();
+          this._spawnSmokeBurst(ev.x, ev.y, 4, '#8d6e63', 14);
+          break;
+        case 'shoot_golden':
+          sound?.playLaser();
+          this._spawnSmokeBurst(ev.x, ev.y, 5, '#ffd54f', 16);
+          break;
+        case 'teleport':
+          sound?.playTeleport();
+          this.rings.push({ x: ev.fromX, y: ev.fromY, r: 22, maxR: 4, color: '#ab47bc', lineWidth: 3.5, ttl: 0.32, maxTtl: 0.32 });
+          this.rings.push({ x: ev.toX, y: ev.toY, r: 4, maxR: 34, color: '#ce93d8', lineWidth: 4, ttl: 0.38, maxTtl: 0.38 });
+          break;
+        case 'magnet_activate':
+          sound?.playMagnet();
+          this.rings.push({ x: ev.x, y: ev.y, r: 8, maxR: 58, color: '#ec407a', lineWidth: 3, ttl: 0.42, maxTtl: 0.42 });
+          break;
+        case 'invis_activate':
+          sound?.playInvis();
+          this._spawnSmokeBurst(ev.x, ev.y, 6, 'rgba(120,144,156,0.5)', 18);
+          break;
+        case 'emp_pulse':
+          sound?.playEmp();
+          this.rings.push({ x: ev.x, y: ev.y, r: 10, maxR: ev.radius || 160, color: '#29b6f6', lineWidth: 5, ttl: 0.45, maxTtl: 0.45 });
+          break;
+        case 'hologram_spawn':
+          sound?.playHologram();
+          this.rings.push({ x: ev.x, y: ev.y, r: 4, maxR: 28, color: '#26a69a', lineWidth: 3, ttl: 0.3, maxTtl: 0.3 });
+          break;
+        case 'hologram_pop':
+          sound?.playHologram();
+          this._spawnSmokeBurst(ev.x, ev.y, 7, '#26a69a', 24);
+          this.rings.push({ x: ev.x, y: ev.y, r: 6, maxR: 32, color: '#4dd0e1', lineWidth: 3, ttl: 0.28, maxTtl: 0.28 });
+          break;
+        case 'boost_dash':
+          sound?.playBoost();
+          this._spawnSmokeBurst(ev.x, ev.y, 7, '#ff9800', 22);
+          break;
+        case 'special_round':
+          sound?.playSpecialRound();
+          this.specialBanner = { name: ev.name, desc: ev.desc, ttl: 3.4, maxTtl: 3.4 };
+          break;
+        case 'roulette_swap':
+          sound?.playPowerupPickup();
           break;
         case 'missile_smoke': {
           const pc = PLAYER_COLORS[ev.colorIdx % PLAYER_COLORS.length];
@@ -204,13 +282,8 @@ export class AZRenderer {
   }
 
   _spawnPickupLabel(x, y, type) {
-    const map = {
-      missile: { text: 'РАКЕТА', color: '#e53935' },
-      gatling: { text: 'ПУЛЕМЁТ', color: '#d98a00' },
-      laser: { text: 'ЛАЗЕР', color: '#00acc1' },
-      frag: { text: 'БОМБА', color: '#f4511e' },
-    };
-    const info = map[type] || { text: 'БОНУС', color: '#333333' };
+    const meta = WEAPON_META[type];
+    const info = meta ? { text: meta.short, color: meta.color } : { text: 'БОНУС', color: '#333333' };
     this.floatingLabels.push({
       x,
       y: y - 10,
@@ -219,6 +292,27 @@ export class AZRenderer {
       ttl: 1.05,
       maxTtl: 1.05,
     });
+  }
+
+  _spawnWallDebris(x, y) {
+    this._spawnSmokeBurst(x, y, 8, '#7a6c60', 26);
+    for (let i = 0; i < 8; i++) {
+      const ang = (i / 8) * Math.PI * 2 + (Math.random() - 0.5) * 0.5;
+      const spd = 55 + Math.random() * 90;
+      this.shards.push({
+        x,
+        y,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd,
+        rot: Math.random() * Math.PI * 2,
+        vrot: (Math.random() - 0.5) * 12,
+        size: 4 + Math.random() * 4,
+        color: i % 2 === 0 ? '#79675a' : '#555555',
+        ttl: 0.55 + Math.random() * 0.25,
+        maxTtl: 0.8,
+        trailTimer: 0.08,
+      });
+    }
   }
 
   _spawnPurpleSpawnSmoke(x, y) {
@@ -322,6 +416,16 @@ export class AZRenderer {
   }
 
   updateVfx(dt) {
+    this.animTime += dt;
+    if (this.specialBanner) {
+      this.specialBanner.ttl -= dt;
+      if (this.specialBanner.ttl <= 0) this.specialBanner = null;
+    }
+    for (let i = this.rings.length - 1; i >= 0; i--) {
+      const rg = this.rings[i];
+      rg.ttl -= dt;
+      if (rg.ttl <= 0) this.rings.splice(i, 1);
+    }
     for (let i = this.smokePuffs.length - 1; i >= 0; i--) {
       const s = this.smokePuffs[i];
       s.ttl -= dt;
@@ -791,17 +895,37 @@ export class AZRenderer {
     // Power-up cubes (classic size 0.32 vs slightly larger 0.37 for detailed HD icons)
     const puSize = maze.cellSize * (this.skin.powerups === 'hd' ? POWERUP_SIZE_RATIO : 0.32);
     for (const pu of snapshot.powerups) {
-      if (this.skin.powerups === 'hd') {
-        this._drawHdPowerupCube(ctx, pu, puSize);
+      if (this.skin.powerups === 'hd' || pu.isGolden) {
+        this._drawHdPowerupCube(ctx, pu, pu.isGolden ? maze.cellSize * 0.42 : puSize);
       } else {
         this._drawClassicPowerupCube(ctx, pu, puSize);
       }
     }
 
+    // Planted Mines on the maze floor (AZ-19)
+    if (snapshot.mines && snapshot.mines.length > 0) {
+      for (const mine of snapshot.mines) {
+        this._drawMine(ctx, mine, maze.cellSize, opts.localPlayerId);
+      }
+    }
+
+    const tankScale = snapshot.tankScale || 1;
+    const tankLen = maze.cellSize * TANK_LENGTH_RATIO * tankScale;
+    const tankWid = maze.cellSize * TANK_WIDTH_RATIO * tankScale;
+
+    // Teleport destination reticle for tanks holding Teleport (AZ-58)
+    for (const tank of snapshot.tanks) {
+      if (!tank.alive || tank.weapon !== 'teleport') continue;
+      if (opts.localPlayerId && tank.id !== opts.localPlayerId) continue;
+      const dest = computeTeleportTarget(maze, tank.x, tank.y, tank.angle);
+      this._drawTeleportPreview(ctx, tank, dest, maze.cellSize);
+    }
+
     // Laser aiming sightlines (continuous thin dashed line in tank color, 2 bounces)
     for (const tank of snapshot.tanks) {
       if (tank.alive && tank.weapon === 'laser') {
-        const halfLen = maze.cellSize * TANK_LENGTH_RATIO * 0.5;
+        if (tank.invis && opts.localPlayerId && tank.id !== opts.localPlayerId) continue;
+        const halfLen = tankLen * 0.5;
         const mx = tank.x + Math.cos(tank.angle) * (halfLen + maze.cellSize * 0.13);
         const my = tank.y + Math.sin(tank.angle) * (halfLen + maze.cellSize * 0.13);
         const pts = traceLaserRay(
@@ -833,23 +957,56 @@ export class AZRenderer {
       ctx.restore();
     }
 
-    // Top-down tanks
-    const tankLen = maze.cellSize * TANK_LENGTH_RATIO;
-    const tankWid = maze.cellSize * TANK_WIDTH_RATIO;
-    for (const tank of snapshot.tanks) {
-      if (!tank.alive) continue;
-      this._drawTopDownTank(ctx, tank, tankLen, tankWid);
+    // Hologram decoy tanks (AZ-62)
+    if (snapshot.holograms && snapshot.holograms.length > 0) {
+      for (const h of snapshot.holograms) {
+        this._drawHologramTank(ctx, h, tankLen, tankWid, opts.localPlayerId);
+      }
     }
 
-    // Bullets (normal, gatling, frag_bomb, shrapnel triangles)
+    // Top-down tanks (with invisibility, shield, magnet, EMP, boost effects)
+    for (const tank of snapshot.tanks) {
+      if (!tank.alive) continue;
+      let alpha = 1;
+      if (tank.invis) {
+        if (opts.localPlayerId) {
+          if (tank.id !== opts.localPlayerId) continue; // Fully invisible to enemies in solo/online!
+          alpha = 0.28; // Ghostly translucent outline for owner
+        } else {
+          alpha = 0.09; // Ultra-faint shimmer in shared-screen hotseat
+        }
+      }
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      this._drawTopDownTank(ctx, tank, tankLen, tankWid);
+      ctx.restore();
+      this._drawTankStatusAuras(ctx, tank, tankLen, tankWid, maze.cellSize, alpha);
+    }
+
+    // Bullets (normal, gatling, frag_bomb, shrapnel triangles, wallbreaker, golden)
     if (this.showTrail) this._drawTrails(ctx, snapshot.bullets, opts);
+    const isRicochetNightmare = snapshot.specialRound?.id === 'ricochet_nightmare';
     for (const b of snapshot.bullets) {
-      this._drawBullet(ctx, b);
+      this._drawBullet(ctx, b, isRicochetNightmare);
     }
 
     // Homing Missiles
     for (const m of snapshot.missiles) {
       this._drawHomingMissile(ctx, m, maze.cellSize);
+    }
+
+    // Expanding shockwave rings (Shield reflect, EMP, Teleport, Mine blast, Magnet)
+    for (const rg of this.rings) {
+      const p = 1 - rg.ttl / rg.maxTtl;
+      const curR = rg.r + (rg.maxR - rg.r) * p;
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, 1 - p);
+      ctx.strokeStyle = rg.color;
+      ctx.lineWidth = rg.lineWidth * (1 - p * 0.45);
+      ctx.beginPath();
+      ctx.arc(rg.x, rg.y, Math.max(1, curR), 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
     }
 
     // Flying hull shards from explosions
@@ -871,17 +1028,29 @@ export class AZRenderer {
       ctx.restore();
     }
 
-    // Maze walls (#4D4D4D with rounded caps, rendered crisp on top of floor/edges)
+    // Maze walls: solid (#4D4D4D) and destructible cracked brick sections (AZ-21)
     ctx.strokeStyle = COLORS.mazeWall;
     ctx.lineWidth = maze.wallThickness;
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
     ctx.beginPath();
     for (const seg of maze.segments) {
+      if (seg.destructible) continue;
       ctx.moveTo(seg.x1, seg.y1);
       ctx.lineTo(seg.x2, seg.y2);
     }
     ctx.stroke();
+
+    // Render destructible weak walls with masonry tone & progressive damage cracks
+    for (const seg of maze.segments) {
+      if (!seg.destructible) continue;
+      this._drawDestructibleWall(ctx, seg, maze.wallThickness);
+    }
+
+    // Darkness Special Round (AZ-23): radial fog-of-war around local player's tank
+    if (snapshot.specialRound?.id === 'darkness') {
+      this._drawDarknessMask(ctx, maze, snapshot, opts.localPlayerId);
+    }
 
     // Floating pickup labels above maze walls for crisp readability
     for (const fl of this.floatingLabels) {
@@ -906,6 +1075,11 @@ export class AZRenderer {
     ctx.strokeRect(-gap, -gap, maze.width + gap * 2, maze.height + gap * 2);
 
     ctx.restore(); // end maze world space
+
+    // Special Round Announcement Banner (AZ-22..30)
+    if (this.specialBanner) {
+      this._drawSpecialBanner(ctx, this.specialBanner);
+    }
 
     // === HUD (Left vertical sidebar in mobile landscape; classic bottom bar otherwise) ===
     if (isCompactLandscape) {
@@ -1025,8 +1199,165 @@ export class AZRenderer {
       }
       ctx.closePath();
       ctx.fill();
+    } else {
+      this._drawArcadeCrateIcon(ctx, pu.type, size * 0.28, false);
     }
 
+    ctx.restore();
+  }
+
+  _drawArcadeCrateIcon(ctx, type, s, isHd) {
+    const color = isHd ? (WEAPON_META[type]?.color || '#ffffff') : COLORS.powerupIcon;
+    const stroke = isHd ? '#ffffff' : COLORS.powerupIcon;
+    ctx.save();
+    ctx.fillStyle = color;
+    ctx.strokeStyle = stroke;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    if (type === 'shield') {
+      // Shield crest
+      ctx.beginPath();
+      ctx.moveTo(0, -s * 0.98);
+      ctx.lineTo(s * 0.78, -s * 0.56);
+      ctx.lineTo(s * 0.68, s * 0.28);
+      ctx.quadraticCurveTo(0, s * 0.96, 0, s * 0.98);
+      ctx.quadraticCurveTo(0, s * 0.96, -s * 0.68, s * 0.28);
+      ctx.lineTo(-s * 0.78, -s * 0.56);
+      ctx.closePath();
+      ctx.fill();
+      if (isHd) {
+        ctx.lineWidth = Math.max(1.2, s * 0.14);
+        ctx.stroke();
+      }
+    } else if (type === 'mine') {
+      // Spiked naval/land mine
+      ctx.lineWidth = Math.max(1.5, s * 0.18);
+      for (let i = 0; i < 6; i++) {
+        const a = (i / 6) * Math.PI * 2;
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.lineTo(Math.cos(a) * s * 0.9, Math.sin(a) * s * 0.9);
+        ctx.stroke();
+      }
+      ctx.fillStyle = isHd ? '#37474f' : COLORS.powerupIcon;
+      ctx.beginPath();
+      ctx.arc(0, 0, s * 0.54, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = isHd ? '#ff3d00' : COLORS.powerupInner;
+      ctx.beginPath();
+      ctx.arc(0, 0, s * 0.2, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (type === 'wallbreaker') {
+      // Cracked brick wall + breaking wedge
+      ctx.fillStyle = isHd ? '#a1887f' : COLORS.powerupIcon;
+      ctx.fillRect(-s * 0.85, -s * 0.62, s * 0.72, s * 0.52);
+      ctx.fillRect(s * 0.12, -s * 0.62, s * 0.72, s * 0.52);
+      ctx.fillRect(-s * 0.55, s * 0.08, s * 0.72, s * 0.52);
+      ctx.fillRect(s * 0.32, s * 0.08, s * 0.52, s * 0.52);
+      ctx.strokeStyle = isHd ? '#ffab40' : COLORS.powerupInner;
+      ctx.lineWidth = Math.max(1.8, s * 0.22);
+      ctx.beginPath();
+      ctx.moveTo(-s * 0.15, -s * 0.85);
+      ctx.lineTo(s * 0.12, 0);
+      ctx.lineTo(-s * 0.18, s * 0.85);
+      ctx.stroke();
+    } else if (type === 'teleport') {
+      // Twin concentric warp portal rings + star
+      ctx.strokeStyle = isHd ? '#ce93d8' : COLORS.powerupIcon;
+      ctx.lineWidth = Math.max(1.5, s * 0.17);
+      ctx.beginPath();
+      ctx.arc(0, 0, s * 0.82, 0.2, Math.PI * 1.55);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(0, 0, s * 0.45, Math.PI, Math.PI * 2.5);
+      ctx.stroke();
+      ctx.fillStyle = isHd ? '#ffffff' : COLORS.powerupIcon;
+      ctx.beginPath();
+      ctx.arc(0, 0, s * 0.18, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (type === 'magnet') {
+      // U-shaped horseshoe magnet
+      ctx.strokeStyle = isHd ? '#f06292' : COLORS.powerupIcon;
+      ctx.lineWidth = Math.max(2.2, s * 0.34);
+      ctx.beginPath();
+      ctx.arc(0, -s * 0.1, s * 0.55, 0, Math.PI, false);
+      ctx.moveTo(-s * 0.55, -s * 0.1);
+      ctx.lineTo(-s * 0.55, -s * 0.72);
+      ctx.moveTo(s * 0.55, -s * 0.1);
+      ctx.lineTo(s * 0.55, -s * 0.72);
+      ctx.stroke();
+      if (isHd) {
+        ctx.fillStyle = '#e0e0e0';
+        ctx.fillRect(-s * 0.72, -s * 0.85, s * 0.34, s * 0.24);
+        ctx.fillRect(s * 0.38, -s * 0.85, s * 0.34, s * 0.24);
+      }
+    } else if (type === 'invis') {
+      // Ghost / Stealth eye silhouette
+      ctx.strokeStyle = isHd ? '#b0bec5' : COLORS.powerupIcon;
+      ctx.lineWidth = Math.max(1.5, s * 0.18);
+      ctx.setLineDash([s * 0.28, s * 0.18]);
+      ctx.beginPath();
+      ctx.arc(0, 0, s * 0.72, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.beginPath();
+      ctx.moveTo(-s * 0.65, -s * 0.65);
+      ctx.lineTo(s * 0.65, s * 0.65);
+      ctx.stroke();
+    } else if (type === 'emp') {
+      // Electric shockwave bolt inside concentric arc
+      ctx.strokeStyle = isHd ? '#4fc3f7' : COLORS.powerupIcon;
+      ctx.lineWidth = Math.max(1.4, s * 0.15);
+      ctx.beginPath();
+      ctx.arc(0, 0, s * 0.82, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.fillStyle = isHd ? '#fff176' : COLORS.powerupIcon;
+      ctx.beginPath();
+      ctx.moveTo(s * 0.15, -s * 0.65);
+      ctx.lineTo(-s * 0.35, s * 0.05);
+      ctx.lineTo(s * 0.05, s * 0.05);
+      ctx.lineTo(-s * 0.15, s * 0.65);
+      ctx.lineTo(s * 0.38, -s * 0.08);
+      ctx.lineTo(-s * 0.02, -s * 0.08);
+      ctx.closePath();
+      ctx.fill();
+    } else if (type === 'hologram') {
+      // Twin offset silhouette squares (decoy copy)
+      ctx.strokeStyle = isHd ? '#4db6ac' : COLORS.powerupIcon;
+      ctx.lineWidth = Math.max(1.5, s * 0.16);
+      ctx.strokeRect(-s * 0.78, -s * 0.58, s * 0.9, s * 0.9);
+      ctx.fillStyle = isHd ? 'rgba(77, 182, 172, 0.75)' : COLORS.powerupIcon;
+      ctx.fillRect(-s * 0.12, -s * 0.12, s * 0.9, s * 0.9);
+    } else if (type === 'boost') {
+      // Double forward speed chevrons >>
+      ctx.strokeStyle = isHd ? '#ffb74d' : COLORS.powerupIcon;
+      ctx.lineWidth = Math.max(2.0, s * 0.24);
+      for (const ox of [-s * 0.36, s * 0.2]) {
+        ctx.beginPath();
+        ctx.moveTo(ox - s * 0.28, -s * 0.58);
+        ctx.lineTo(ox + s * 0.28, 0);
+        ctx.lineTo(ox - s * 0.28, s * 0.58);
+        ctx.stroke();
+      }
+    } else if (type === 'golden') {
+      // Gleaming 5-point golden star
+      ctx.fillStyle = '#ffd54f';
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = Math.max(1.2, s * 0.12);
+      ctx.beginPath();
+      for (let i = 0; i < 10; i++) {
+        const a = (i / 10) * Math.PI * 2 - Math.PI / 2;
+        const r = i % 2 === 0 ? s * 0.95 : s * 0.42;
+        const px = Math.cos(a) * r;
+        const py = Math.sin(a) * r;
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
     ctx.restore();
   }
 
@@ -1041,10 +1372,20 @@ export class AZRenderer {
     }
 
     const theme = {
-      missile: { accent: '#ff3b30', glow: 'rgba(255, 59, 48, 0.28)', bgTop: '#2a2226', bgBot: '#191417' },
-      gatling: { accent: '#ffb300', glow: 'rgba(255, 179, 0, 0.28)', bgTop: '#2b271e', bgBot: '#1a1711' },
-      laser:   { accent: '#00e5ff', glow: 'rgba(0, 229, 255, 0.30)', bgTop: '#192930', bgBot: '#101b21' },
-      frag:    { accent: '#ff6d00', glow: 'rgba(255, 109, 0, 0.28)', bgTop: '#2c221c', bgBot: '#1b1410' },
+      missile:     { accent: '#ff3b30', glow: 'rgba(255, 59, 48, 0.28)', bgTop: '#2a2226', bgBot: '#191417' },
+      gatling:     { accent: '#ffb300', glow: 'rgba(255, 179, 0, 0.28)', bgTop: '#2b271e', bgBot: '#1a1711' },
+      laser:       { accent: '#00e5ff', glow: 'rgba(0, 229, 255, 0.30)', bgTop: '#192930', bgBot: '#101b21' },
+      frag:        { accent: '#ff6d00', glow: 'rgba(255, 109, 0, 0.28)', bgTop: '#2c221c', bgBot: '#1b1410' },
+      shield:      { accent: '#29b6f6', glow: 'rgba(41, 182, 246, 0.32)', bgTop: '#162736', bgBot: '#0e1a24' },
+      mine:        { accent: '#ff7043', glow: 'rgba(255, 112, 67, 0.28)', bgTop: '#262b2e', bgBot: '#171b1e' },
+      wallbreaker: { accent: '#ffab40', glow: 'rgba(255, 171, 64, 0.30)', bgTop: '#30251e', bgBot: '#1d1612' },
+      teleport:    { accent: '#ce93d8', glow: 'rgba(206, 147, 216, 0.32)', bgTop: '#2a1c33', bgBot: '#191021' },
+      magnet:      { accent: '#f06292', glow: 'rgba(240, 98, 146, 0.30)', bgTop: '#331a26', bgBot: '#1f1017' },
+      invis:       { accent: '#b0bec5', glow: 'rgba(176, 190, 197, 0.28)', bgTop: '#242a2e', bgBot: '#15191c' },
+      emp:         { accent: '#4fc3f7', glow: 'rgba(79, 195, 247, 0.35)', bgTop: '#152936', bgBot: '#0d1a24' },
+      hologram:    { accent: '#4db6ac', glow: 'rgba(77, 182, 172, 0.32)', bgTop: '#162d2b', bgBot: '#0e1d1c' },
+      boost:       { accent: '#ff9800', glow: 'rgba(255, 152, 0, 0.32)', bgTop: '#332414', bgBot: '#1f150b' },
+      golden:      { accent: '#ffd54f', glow: 'rgba(255, 213, 79, 0.5)', bgTop: '#4a3808', bgBot: '#291e04' },
     }[pu.type] || { accent: '#cccccc', glow: 'rgba(0,0,0,0.15)', bgTop: '#2a2e33', bgBot: '#1a1d21' };
 
     const h = size * 0.5;
@@ -1378,6 +1719,8 @@ export class AZRenderer {
       ctx.fill();
 
       ctx.restore();
+    } else {
+      this._drawArcadeCrateIcon(ctx, pu.type, s, true);
     }
 
     ctx.restore();
@@ -1488,8 +1831,29 @@ export class AZRenderer {
       ctx.lineWidth = Math.max(1.2, wid * 0.06);
       ctx.fillRect(hl * 0.18, -wid * 0.24, hl * 0.92, wid * 0.48);
       ctx.strokeRect(hl * 0.18, -wid * 0.24, hl * 0.92, wid * 0.48);
+    } else if (tank.weapon === 'wallbreaker') {
+      // Heavy breaching drill ram
+      ctx.fillStyle = '#8d6e63';
+      ctx.strokeStyle = '#111111';
+      ctx.lineWidth = Math.max(1.2, wid * 0.06);
+      ctx.beginPath();
+      ctx.moveTo(hl * 0.18, -wid * 0.22);
+      ctx.lineTo(hl * 0.85, -wid * 0.22);
+      ctx.lineTo(hl * 1.42, 0);
+      ctx.lineTo(hl * 0.85, wid * 0.22);
+      ctx.lineTo(hl * 0.18, wid * 0.22);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    } else if (tank.weapon === 'golden') {
+      // Golden twin-fin super cannon
+      ctx.fillStyle = '#ffd54f';
+      ctx.strokeStyle = '#111111';
+      ctx.lineWidth = Math.max(1.2, wid * 0.06);
+      ctx.fillRect(hl * 0.15, -wid * 0.2, hl * 1.18, wid * 0.4);
+      ctx.strokeRect(hl * 0.15, -wid * 0.2, hl * 1.18, wid * 0.4);
     } else {
-      ctx.fillStyle = pc.main;
+      ctx.fillStyle = tank.weapon !== 'normal' ? (WEAPON_META[tank.weapon]?.color || pc.main) : pc.main;
       ctx.strokeStyle = '#111111';
       ctx.lineWidth = Math.max(1.2, wid * 0.06);
       ctx.fillRect(hl * 0.15, -wid * 0.13, hl * 1.08, wid * 0.26);
@@ -1590,6 +1954,22 @@ export class AZRenderer {
       ctx.fillStyle = '#ff6d00';
       ctx.fillRect(hl * 0.36 + mw * 0.58, -mh * 0.5, mw * 0.22, mh);
       ctx.strokeRect(hl * 0.36 + mw * 0.58, -mh * 0.5, mw * 0.22, mh);
+    } else {
+      // Colored barrel mount for new arcade weapons (wallbreaker, mine, teleport, magnet, invis, emp, hologram, boost, golden)
+      const col = WEAPON_META[tank.weapon]?.color || pc.main;
+      ctx.fillStyle = col;
+      ctx.fillRect(hl * 0.35, -wid * 0.16, hl * 0.95, wid * 0.32);
+      ctx.strokeRect(hl * 0.35, -wid * 0.16, hl * 0.95, wid * 0.32);
+      if (tank.weapon === 'wallbreaker') {
+        ctx.fillStyle = '#ffab40';
+        ctx.beginPath();
+        ctx.moveTo(hl * 1.3, -wid * 0.18);
+        ctx.lineTo(hl * 1.62, 0);
+        ctx.lineTo(hl * 1.3, wid * 0.18);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      }
     }
     ctx.restore();
   }
@@ -1620,7 +2000,7 @@ export class AZRenderer {
     for (const id of this.trails.keys()) if (!live.has(id)) this.trails.delete(id);
   }
 
-  _drawBullet(ctx, b) {
+  _drawBullet(ctx, b, isRicochetNightmare = false) {
     ctx.save();
     if (b.kind === 'shrapnel') {
       // Tiny black triangular shrapnel shards (verified in AZ v2.1 screenshot!)
@@ -1647,9 +2027,46 @@ export class AZRenderer {
         ctx.arc(b.x, b.y, b.radius * 0.35, 0, Math.PI * 2);
         ctx.fill();
       }
+    } else if (b.kind === 'wallbreaker') {
+      // Heavy glowing copper-orange drill shell (AZ-20)
+      const ang = Math.atan2(b.vy || 0, b.vx || 1);
+      ctx.translate(b.x, b.y);
+      ctx.rotate(ang);
+      ctx.fillStyle = '#ff7043';
+      ctx.strokeStyle = '#111111';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(b.radius * 1.6, 0);
+      ctx.lineTo(-b.radius * 0.9, -b.radius * 0.95);
+      ctx.lineTo(-b.radius * 0.5, 0);
+      ctx.lineTo(-b.radius * 0.9, b.radius * 0.95);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    } else if (b.kind === 'golden') {
+      // Glowing golden orb (AZ-28)
+      ctx.fillStyle = 'rgba(255, 213, 79, 0.45)';
+      ctx.beginPath();
+      ctx.arc(b.x, b.y, b.radius * 1.65, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#ffd54f';
+      ctx.strokeStyle = '#7a5200';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.arc(b.x, b.y, b.radius, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
     } else {
-      // Standard cannonball or tiny gatling pellet
-      ctx.fillStyle = COLORS.bullet;
+      // Standard cannonball or tiny gatling pellet (glows red-orange as bounces accelerate in Ricochet Nightmare)
+      if (isRicochetNightmare && b.bounces > 0) {
+        ctx.fillStyle = 'rgba(255, 87, 34, 0.38)';
+        ctx.beginPath();
+        ctx.arc(b.x, b.y, b.radius * 1.8, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = b.bounces >= 2 ? '#ff3d00' : '#ff8f00';
+      } else {
+        ctx.fillStyle = COLORS.bullet;
+      }
       ctx.beginPath();
       ctx.arc(b.x, b.y, b.radius, 0, Math.PI * 2);
       ctx.fill();
@@ -1765,7 +2182,7 @@ export class AZRenderer {
       // Side-view tank + score side-by-side inside the left sidebar
       ctx.save();
       ctx.scale(hudScale, hudScale);
-      this._drawSideViewTank(ctx, -26, -6, pc, weapon, false);
+      this._drawSideViewTank(ctx, -26, -6, pc, weapon, false, tank);
 
       ctx.fillStyle = '#111111';
       ctx.font = '900 34px "Segoe UI", Arial, sans-serif';
@@ -1849,7 +2266,7 @@ export class AZRenderer {
       const scoreOffsetX = faceLeft ? -56 : 56;
 
       // Side-view stylized AZ tank illustration
-      this._drawSideViewTank(ctx, tankOffsetX, 0, pc, weapon, faceLeft);
+      this._drawSideViewTank(ctx, tankOffsetX, 0, pc, weapon, faceLeft, tank);
 
       // Bold black score digit
       ctx.fillStyle = '#111111';
@@ -1885,9 +2302,50 @@ export class AZRenderer {
     });
   }
 
-  _drawSideViewTank(ctx, x, y, pc, weapon, faceLeft) {
+  _drawSideViewTank(ctx, x, y, pc, weapon, faceLeft, tank = null) {
     ctx.save();
     ctx.translate(x, y);
+
+    const meta = weapon && weapon !== 'normal' ? WEAPON_META[weapon] : null;
+    const ammoSuffix = tank && (weapon === 'mine' || weapon === 'golden') && tank.weaponAmmo > 0 ? ` ×${tank.weaponAmmo}` : '';
+    const hasShield = !!(tank && tank.alive && tank.shield);
+
+    const drawHudBadge = (topY) => {
+      if (meta) {
+        const label = meta.short + ammoSuffix;
+        ctx.save();
+        ctx.font = '900 9px "Segoe UI", Arial, sans-serif';
+        const w = Math.max(52, ctx.measureText(label).width + 12);
+        ctx.fillStyle = meta.color;
+        ctx.strokeStyle = '#111111';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.roundRect(-w * 0.5, topY, w, 16, 6);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#ffffff';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(label, 0, topY + 8);
+        ctx.restore();
+      }
+      if (hasShield) {
+        ctx.save();
+        ctx.fillStyle = '#1e88e5';
+        ctx.strokeStyle = '#111111';
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.arc(32, topY + 8, 7.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#ffffff';
+        ctx.font = '900 9px "Segoe UI", Arial, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('Щ', 32, topY + 8.5);
+        ctx.restore();
+      }
+    };
 
     const hudImg = this.skin.tanks === 'hd' && this.sprites ? this.sprites.hud[pc.id] : null;
     if (this._isReady(hudImg)) {
@@ -1901,35 +2359,13 @@ export class AZRenderer {
       ctx.drawImage(hudImg, -targetW * 0.5, -targetH * 0.56, targetW, targetH);
       ctx.restore();
 
-      if (weapon && weapon !== 'normal') {
-        const badge = {
-          missile: { label: 'РАКЕТА', bg: '#e53935' },
-          gatling: { label: 'ПУЛЕМЁТ', bg: '#d98a00' },
-          laser:   { label: 'ЛАЗЕР', bg: '#0097a7' },
-          frag:    { label: 'БОМБА', bg: '#f4511e' },
-        }[weapon];
-        if (badge) {
-          ctx.save();
-          ctx.fillStyle = badge.bg;
-          ctx.strokeStyle = '#111111';
-          ctx.lineWidth = 1.6;
-          ctx.beginPath();
-          ctx.roundRect(-26, -targetH * 0.56 - 14, 52, 16, 6);
-          ctx.fill();
-          ctx.stroke();
-          ctx.fillStyle = '#ffffff';
-          ctx.font = '900 9px "Segoe UI", Arial, sans-serif';
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-          ctx.fillText(badge.label, 0, -targetH * 0.56 - 6);
-          ctx.restore();
-        }
-      }
+      drawHudBadge(-targetH * 0.56 - 14);
       ctx.restore();
       return;
     }
 
     // Classic AZ v2.1 stylized vector side-view tank (default!)
+    ctx.save();
     if (faceLeft) ctx.scale(-1, 1);
     ctx.lineJoin = 'round';
     ctx.lineCap = 'round';
@@ -2061,7 +2497,292 @@ export class AZRenderer {
       ctx.arc(-28 + i * 7.5, 13, 3.2, 0, Math.PI * 2);
       ctx.stroke();
     }
+    ctx.restore();
 
+    // Show weapon badge on classic HUD tank too for new Arcade weapons / Shield
+    if ((meta && !meta.classic) || hasShield) {
+      drawHudBadge(-42);
+    }
+
+    ctx.restore();
+  }
+
+  _drawMine(ctx, mine, cellSize, localPlayerId) {
+    const r = cellSize * 0.13;
+    const isMineOwner = !localPlayerId || mine.ownerId === localPlayerId;
+    const pc = PLAYER_COLORS[mine.colorIdx % PLAYER_COLORS.length];
+    const pulse = (Math.sin(this.animTime * 7 + mine.id) + 1) * 0.5;
+
+    ctx.save();
+    ctx.translate(mine.x, mine.y);
+    ctx.globalAlpha = mine.armed ? (isMineOwner ? 0.92 : 0.42 + pulse * 0.28) : 0.55;
+
+    // Metallic dark disc
+    ctx.fillStyle = '#2d343a';
+    ctx.strokeStyle = '#111111';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(0, 0, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // 4 short perimeter spikes
+    ctx.strokeStyle = '#1a1a1a';
+    ctx.lineWidth = 1.6;
+    for (let i = 0; i < 4; i++) {
+      const a = (i / 4) * Math.PI * 2 + Math.PI * 0.25;
+      ctx.beginPath();
+      ctx.moveTo(Math.cos(a) * r * 0.7, Math.sin(a) * r * 0.7);
+      ctx.lineTo(Math.cos(a) * r * 1.3, Math.sin(a) * r * 1.3);
+      ctx.stroke();
+    }
+
+    // Center armed blinking LED
+    ctx.fillStyle = mine.armed ? (pulse > 0.5 ? '#ff1744' : pc.main) : '#bdbdbd';
+    ctx.beginPath();
+    ctx.arc(0, 0, r * 0.42, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  _drawHologramTank(ctx, h, tankLen, tankWid, localPlayerId) {
+    const isOwner = localPlayerId && h.ownerId === localPlayerId;
+    const flicker = 0.85 + Math.sin(this.animTime * 22 + h.id) * 0.1;
+    ctx.save();
+    ctx.globalAlpha = (isOwner ? 0.68 : 0.92) * flicker;
+    this._drawTopDownTank(
+      ctx,
+      { ...h, weapon: 'normal', weaponLoaded: true },
+      tankLen,
+      tankWid
+    );
+    if (isOwner) {
+      ctx.strokeStyle = 'rgba(0, 229, 255, 0.7)';
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([4, 3]);
+      ctx.beginPath();
+      ctx.arc(h.x, h.y, tankLen * 0.62, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  _drawTankStatusAuras(ctx, tank, tankLen, tankWid, cellSize, baseAlpha) {
+    const rad = Math.max(tankLen, tankWid) * 0.68;
+
+    // Energy Shield bubble (AZ-18)
+    if (tank.shield) {
+      const pulse = 1 + Math.sin(this.animTime * 6 + tank.colorIdx) * 0.05;
+      ctx.save();
+      ctx.globalAlpha = Math.min(1, baseAlpha);
+      ctx.fillStyle = 'rgba(41, 182, 246, 0.18)';
+      ctx.strokeStyle = '#29b6f6';
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.arc(tank.x, tank.y, rad * pulse, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Bullet Magnet field (AZ-59)
+    if (tank.magnet) {
+      const fieldR = cellSize * MAGNET_RADIUS_CELLS * 0.45;
+      ctx.save();
+      ctx.translate(tank.x, tank.y);
+      ctx.rotate(this.animTime * 3.2);
+      ctx.strokeStyle = 'rgba(236, 64, 122, 0.55)';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([8, 8]);
+      ctx.beginPath();
+      ctx.arc(0, 0, fieldR, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.rotate(-this.animTime * 5.2);
+      ctx.strokeStyle = 'rgba(240, 98, 146, 0.35)';
+      ctx.beginPath();
+      ctx.arc(0, 0, fieldR * 0.68, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // EMP Jammed lightning arcs (AZ-61)
+    if (tank.emp) {
+      ctx.save();
+      ctx.strokeStyle = '#29b6f6';
+      ctx.lineWidth = 2;
+      for (let i = 0; i < 3; i++) {
+        const a = this.animTime * 9 + i * 2.1;
+        const r1 = rad * 0.65;
+        const r2 = rad * 1.08;
+        ctx.beginPath();
+        ctx.moveTo(tank.x + Math.cos(a) * r1, tank.y + Math.sin(a) * r1);
+        ctx.lineTo(tank.x + Math.cos(a + 0.3) * ((r1 + r2) * 0.5), tank.y + Math.sin(a + 0.3) * ((r1 + r2) * 0.5));
+        ctx.lineTo(tank.x + Math.cos(a + 0.15) * r2, tank.y + Math.sin(a + 0.15) * r2);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // Booster Dash afterburner flame (AZ-63)
+    if (tank.boost) {
+      ctx.save();
+      ctx.translate(tank.x, tank.y);
+      ctx.rotate(tank.angle);
+      ctx.fillStyle = '#ff9800';
+      ctx.beginPath();
+      ctx.moveTo(-tankLen * 0.5, -tankWid * 0.25);
+      ctx.lineTo(-tankLen * 1.15, 0);
+      ctx.lineTo(-tankLen * 0.5, tankWid * 0.25);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = '#fff176';
+      ctx.beginPath();
+      ctx.moveTo(-tankLen * 0.5, -tankWid * 0.12);
+      ctx.lineTo(-tankLen * 0.85, 0);
+      ctx.lineTo(-tankLen * 0.5, tankWid * 0.12);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  _drawTeleportPreview(ctx, tank, dest, cellSize) {
+    if (!dest) return;
+    ctx.save();
+    ctx.strokeStyle = 'rgba(142, 36, 170, 0.55)';
+    ctx.lineWidth = 1.8;
+    ctx.setLineDash([5, 5]);
+    ctx.beginPath();
+    ctx.moveTo(tank.x, tank.y);
+    ctx.lineTo(dest.x, dest.y);
+    ctx.stroke();
+
+    ctx.fillStyle = 'rgba(171, 71, 188, 0.16)';
+    ctx.beginPath();
+    ctx.arc(dest.x, dest.y, cellSize * 0.24, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  _drawDestructibleWall(ctx, seg, thickness) {
+    const ratio = (seg.hp || 1) / (seg.maxHp || 3);
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.lineWidth = thickness;
+    ctx.strokeStyle = ratio > 0.67 ? '#8b6f5c' : ratio > 0.34 ? '#a17355' : '#bf6a4b';
+    ctx.beginPath();
+    ctx.moveTo(seg.x1, seg.y1);
+    ctx.lineTo(seg.x2, seg.y2);
+    ctx.stroke();
+
+    // Brick/mortar notch lines + progressive cracks
+    ctx.strokeStyle = '#2b1e16';
+    ctx.lineWidth = Math.max(1.2, thickness * 0.22);
+    const mx = (seg.x1 + seg.x2) * 0.5;
+    const my = (seg.y1 + seg.y2) * 0.5;
+    const half = thickness * 0.45;
+    const cracks = seg.hp <= 1 ? 3 : seg.hp === 2 ? 2 : 1;
+    for (let i = 0; i < cracks; i++) {
+      const t = (i + 1) / (cracks + 1);
+      const px = seg.x1 + (seg.x2 - seg.x1) * t;
+      const py = seg.y1 + (seg.y2 - seg.y1) * t;
+      ctx.beginPath();
+      if (seg.orientation === 'h') {
+        ctx.moveTo(px - half * 0.4, py - half);
+        ctx.lineTo(px + half * 0.35, py);
+        ctx.lineTo(px - half * 0.25, py + half);
+      } else {
+        ctx.moveTo(px - half, py - half * 0.4);
+        ctx.lineTo(px, py + half * 0.35);
+        ctx.lineTo(px + half, py - half * 0.25);
+      }
+      ctx.stroke();
+    }
+    // Subtle center brick highlight
+    ctx.fillStyle = 'rgba(255,255,255,0.16)';
+    ctx.beginPath();
+    ctx.arc(mx, my, thickness * 0.16, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  _drawDarknessMask(ctx, maze, snapshot, localPlayerId) {
+    const w = Math.max(1, Math.ceil(maze.width));
+    const h = Math.max(1, Math.ceil(maze.height));
+    if (this.darkCanvas.width !== w || this.darkCanvas.height !== h) {
+      this.darkCanvas.width = w;
+      this.darkCanvas.height = h;
+    }
+    const dctx = this.darkCtx;
+    dctx.save();
+    dctx.globalCompositeOperation = 'source-over';
+    dctx.clearRect(0, 0, w, h);
+    dctx.fillStyle = 'rgba(10, 12, 16, 0.94)';
+    dctx.fillRect(0, 0, w, h);
+
+    // Punch radial light cones around own tank (or all alive tanks if spectating/hotseat)
+    dctx.globalCompositeOperation = 'destination-out';
+    const visionR = maze.cellSize * DARKNESS_VISION_CELLS;
+    const focusTanks = localPlayerId
+      ? snapshot.tanks.filter((t) => t.alive && t.id === localPlayerId)
+      : snapshot.tanks.filter((t) => t.alive);
+
+    for (const t of focusTanks) {
+      const grad = dctx.createRadialGradient(t.x, t.y, visionR * 0.32, t.x, t.y, visionR);
+      grad.addColorStop(0, 'rgba(0,0,0,1)');
+      grad.addColorStop(0.75, 'rgba(0,0,0,0.88)');
+      grad.addColorStop(1, 'rgba(0,0,0,0)');
+      dctx.fillStyle = grad;
+      dctx.beginPath();
+      dctx.arc(t.x, t.y, visionR, 0, Math.PI * 2);
+      dctx.fill();
+    }
+
+    // Brief flashes from active laser beams
+    for (const beam of snapshot.lasers) {
+      for (const pt of beam.points || []) {
+        const gr = dctx.createRadialGradient(pt.x, pt.y, 4, pt.x, pt.y, maze.cellSize * 0.9);
+        gr.addColorStop(0, `rgba(0,0,0,${Math.min(1, beam.alpha)})`);
+        gr.addColorStop(1, 'rgba(0,0,0,0)');
+        dctx.fillStyle = gr;
+        dctx.beginPath();
+        dctx.arc(pt.x, pt.y, maze.cellSize * 0.9, 0, Math.PI * 2);
+        dctx.fill();
+      }
+    }
+    dctx.restore();
+
+    ctx.drawImage(this.darkCanvas, 0, 0, maze.width, maze.height);
+  }
+
+  _drawSpecialBanner(ctx, banner) {
+    const p = 1 - banner.ttl / banner.maxTtl;
+    const alpha = p < 0.12 ? p / 0.12 : p > 0.8 ? (1 - p) / 0.2 : 1;
+    const cx = this.viewW * 0.5;
+    const cy = Math.max(82, this.viewH * 0.16);
+
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
+    const boxW = Math.min(this.viewW - 32, 360);
+    const boxH = 62;
+    ctx.fillStyle = 'rgba(20, 22, 28, 0.92)';
+    ctx.strokeStyle = '#ffca28';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.roundRect(cx - boxW * 0.5, cy - boxH * 0.5, boxW, boxH, 14);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#ffca28';
+    ctx.font = '900 17px "Segoe UI", Arial, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(`★ ОСОБЫЙ РАУНД: ${banner.name.toUpperCase()}`, cx, cy - 10);
+
+    ctx.fillStyle = '#f0f0f0';
+    ctx.font = '600 13px "Segoe UI", Arial, sans-serif';
+    ctx.fillText(banner.desc, cx, cy + 13);
     ctx.restore();
   }
 

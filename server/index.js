@@ -292,9 +292,16 @@ class Room {
       const hasUrgent = events.some(
         (e) =>
           e.type === 'round_start' ||
+          e.type === 'wall_update' ||
+          e.type === 'special_round' ||
           e.type === 'tank_explode' ||
           e.type === 'shoot_laser' ||
           e.type === 'frag_explode' ||
+          e.type === 'mine_explode' ||
+          e.type === 'shield_reflect' ||
+          e.type === 'teleport' ||
+          e.type === 'emp_pulse' ||
+          e.type === 'roulette_swap' ||
           e.type === 'score' ||
           e.type === 'round_tie'
       );
@@ -501,7 +508,8 @@ wss.on('connection', (ws) => {
       case 'set_rules': {
         const room = rooms.get(client.roomCode);
         if (room?.hostId === client.id && room.state === 'lobby') {
-          room.rules = classicRules(msg.rules);
+          const incoming = msg.rules && typeof msg.rules === 'object' ? { ...msg.rules, localHotseat: false } : {};
+          room.rules = classicRules(incoming);
           room.broadcastLobby();
           broadcastRoomList();
         }

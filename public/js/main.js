@@ -1,5 +1,13 @@
 import { AZGameEngine } from '/shared/engine.js';
-import { DT, PLAYER_COLORS, MATCH_LIMITS } from '/shared/constants.js';
+import {
+  DT,
+  PLAYER_COLORS,
+  MATCH_LIMITS,
+  ALL_WEAPONS,
+  CLASSIC_WEAPONS,
+  ARCADE_NEW_WEAPONS,
+  WEAPON_META,
+} from '/shared/constants.js';
 import { SoundEngine } from './audio.js';
 import { AZRenderer } from './renderer.js';
 import { InputManager } from './controls.js';
@@ -339,6 +347,8 @@ function handleServerMessage(msg) {
             if (ev.maze) onlineMaze = ev.maze;
             readiness.clear();
             inputManager.resetEdges();
+          } else if (ev.type === 'wall_update' && ev.maze) {
+            onlineMaze = ev.maze;
           }
         }
         renderer.handleEvents(msg.events, sound);
@@ -411,7 +421,8 @@ function renderRoomsList(rooms) {
 
     const metaEl = document.createElement('div');
     metaEl.className = 'room-item-meta';
-    metaEl.textContent = `${r.playersCount}/${r.maxPlayers} игроков • ${r.state === 'playing' ? 'Идёт бой' : 'В лобби'} • ${matchLabel(r.rules)}`;
+    const modeTag = r.rules?.mode === 'arcade' ? 'Аркада' : 'Классика';
+    metaEl.textContent = `${r.playersCount}/${r.maxPlayers} игроков • ${r.state === 'playing' ? 'Идёт бой' : 'В лобби'} • ${modeTag} • ${matchLabel(r.rules)}`;
 
     info.appendChild(codeEl);
     info.appendChild(metaEl);
@@ -465,9 +476,7 @@ function renderRoomScreen() {
   }
 
   const isHost = currentRoom.hostId === myPlayerId;
-  roomRules.limit.value = limitKey(currentRoom.rules);
-  roomRules.difficulty.value = currentRoom.rules.difficulty;
-  roomRules.limit.disabled = roomRules.difficulty.disabled = !isHost;
+  roomRules.sync(currentRoom.rules, !isHost);
   hostControls.classList.toggle('hidden', !isHost);
   guestWaitMsg.classList.toggle('hidden', isHost);
 
@@ -544,8 +553,18 @@ function limitKey({ rounds, wins }) {
   return rounds ? String(rounds) : 'wins-' + wins;
 }
 
-function ruleControls(prefix) {
+function ruleControls(prefix, onChange = null) {
   const target = prefix + '-rules';
+  const mode = addSelect(
+    target,
+    prefix + '-mode',
+    'Режим игры',
+    [
+      ['classic', 'Классика (AZ v2.1)'],
+      ['arcade', 'Аркада (все новинки)'],
+    ],
+    'classic'
+  );
   const formats = [
     ...MATCH_LIMITS.map(rounds => ({ rounds })),
     ...MATCH_LIMITS.map(wins => ({ wins })),
@@ -554,19 +573,149 @@ function ruleControls(prefix) {
   const limit = addSelect(target, prefix + '-limit', 'Формат матча',
     formats.map(format => [limitKey(format), matchLabel(format)]), 5);
   const difficulty = addSelect(target, prefix + '-difficulty', 'Сложность ботов', Object.entries(levels), 'normal');
+
+  // Arcade-only configuration box (AZ-15, AZ-16, AZ-17, AZ-21, AZ-22..30)
+  const arcadeBox = document.createElement('div');
+  arcadeBox.className = 'arcade-box hidden';
+
+  const togglesWrap = document.createElement('div');
+  togglesWrap.className = 'arcade-toggles';
+  const makeCheck = (id, label, checked = true) => {
+    const lbl = document.createElement('label');
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.id = id;
+    cb.checked = checked;
+    lbl.appendChild(cb);
+    lbl.appendChild(document.createTextNode(label));
+    togglesWrap.appendChild(lbl);
+    return cb;
+  };
+  const cbStartBonus = makeCheck(prefix + '-start-bonus', 'Бонус на старте раунда', true);
+  const cbDestructible = makeCheck(prefix + '-destructible', 'Разрушаемые стены', true);
+  const cbSpecialRounds = makeCheck(prefix + '-special-rounds', 'Особые раунды (каждый 5-й)', true);
+  arcadeBox.appendChild(togglesWrap);
+
+  const pickerHead = document.createElement('div');
+  pickerHead.className = 'weapon-picker-head';
+  const pickerTitle = document.createElement('span');
+  pickerTitle.className = 'weapon-picker-title';
+  pickerTitle.textContent = 'Вооружение (13)';
+  const presets = document.createElement('div');
+  presets.className = 'weapon-presets';
+  const presetBtns = [];
+  const selectedWeapons = new Set(ALL_WEAPONS);
+
+  const weaponGrid = document.createElement('div');
+  weaponGrid.className = 'weapon-grid';
+  const chipMap = new Map();
+
+  const updateChipsUi = () => {
+    pickerTitle.textContent = `Вооружение (${selectedWeapons.size}/${ALL_WEAPONS.length})`;
+    for (const [w, btn] of chipMap.entries()) {
+      btn.classList.toggle('active', selectedWeapons.has(w));
+    }
+  };
+
+  const notify = () => {
+    arcadeBox.classList.toggle('hidden', mode.value !== 'arcade');
+    updateChipsUi();
+    if (onChange) onChange();
+  };
+
+  for (const [label, list] of [
+    ['Все', ALL_WEAPONS],
+    ['Новые', ARCADE_NEW_WEAPONS],
+    ['Классика', CLASSIC_WEAPONS],
+  ]) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'weapon-preset-btn';
+    btn.textContent = label;
+    btn.addEventListener('click', () => {
+      selectedWeapons.clear();
+      for (const w of list) selectedWeapons.add(w);
+      notify();
+    });
+    presets.appendChild(btn);
+    presetBtns.push(btn);
+  }
+  pickerHead.appendChild(pickerTitle);
+  pickerHead.appendChild(presets);
+  arcadeBox.appendChild(pickerHead);
+
+  for (const w of ALL_WEAPONS) {
+    const meta = WEAPON_META[w];
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = 'weapon-chip active';
+    chip.style.setProperty('--wcolor', meta.color);
+    chip.title = meta.desc;
+    const dot = document.createElement('span');
+    dot.className = 'w-dot';
+    chip.appendChild(dot);
+    chip.appendChild(document.createTextNode(meta.name));
+    chip.addEventListener('click', () => {
+      if (selectedWeapons.has(w)) selectedWeapons.delete(w);
+      else selectedWeapons.add(w);
+      notify();
+    });
+    weaponGrid.appendChild(chip);
+    chipMap.set(w, chip);
+  }
+  arcadeBox.appendChild(weaponGrid);
+  $(target).appendChild(arcadeBox);
+
+  for (const el of [mode, limit, difficulty, cbStartBonus, cbDestructible, cbSpecialRounds]) {
+    el.addEventListener('change', notify);
+  }
+
   return {
-    limit, difficulty,
-    read: () => ({
-      ...formats.find(format => limitKey(format) === limit.value),
-      difficulty: difficulty.value,
-    }),
+    mode,
+    limit,
+    difficulty,
+    read: () => {
+      const base = {
+        ...formats.find(format => limitKey(format) === limit.value),
+        difficulty: difficulty.value,
+      };
+      if (mode.value !== 'arcade') return base;
+      return {
+        ...base,
+        mode: 'arcade',
+        weapons: ALL_WEAPONS.filter((w) => selectedWeapons.has(w)),
+        startBonus: cbStartBonus.checked,
+        destructibleWalls: cbDestructible.checked,
+        specialRounds: cbSpecialRounds.checked,
+      };
+    },
+    sync: (rules, disabled = false) => {
+      const isArcade = rules?.mode === 'arcade';
+      mode.value = isArcade ? 'arcade' : 'classic';
+      limit.value = limitKey(rules);
+      difficulty.value = rules.difficulty || 'normal';
+      arcadeBox.classList.toggle('hidden', !isArcade);
+      if (isArcade) {
+        cbStartBonus.checked = rules.startBonus !== false;
+        cbDestructible.checked = rules.destructibleWalls !== false;
+        cbSpecialRounds.checked = rules.specialRounds !== false;
+        selectedWeapons.clear();
+        for (const w of (rules.weapons || ALL_WEAPONS)) selectedWeapons.add(w);
+        updateChipsUi();
+      }
+      mode.disabled = limit.disabled = difficulty.disabled = disabled;
+      cbStartBonus.disabled = cbDestructible.disabled = cbSpecialRounds.disabled = disabled;
+      for (const b of presetBtns) b.disabled = disabled;
+      for (const c of chipMap.values()) c.disabled = disabled;
+    },
   };
 }
 
 const setupRules = ruleControls('local');
-const roomRules = ruleControls('room');
-$('room-rules').addEventListener('change', () => {
-  net.send({ type: 'set_rules', rules: roomRules.read() });
+const roomRules = ruleControls('room', () => {
+  if (currentRoom && currentRoom.hostId === myPlayerId && currentRoom.state === 'lobby') {
+    net.send({ type: 'set_rules', rules: roomRules.read() });
+  }
 });
 
 function openSetup(count) {
@@ -592,10 +741,15 @@ function startSolo() {
 }
 
 function beginLocal(players, mode) {
-  localEngine = new AZGameEngine(setupRules.read());
+  const rawRules = setupRules.read();
+  const finalRules = mode === 'local_play' && rawRules.mode === 'arcade'
+    ? { ...rawRules, localHotseat: true }
+    : rawRules;
+  localEngine = new AZGameEngine(finalRules);
   localEngine.setPlayers(players);
   localEngine.startNewRound();
   localAcc = 0;
+  renderer.clearRoundVfx();
   renderer.handleEvents(localEngine.drainEvents(), sound);
   setScreen(mode);
 }
@@ -661,14 +815,17 @@ function updateMatchHud(snapshot, playerId) {
   const waiting = playerId && !snapshot.tanks.some(t => t.id === playerId);
   const countdown = snapshot.roundEndTimer !== null;
   const { rounds, wins } = snapshot.rules;
+  const special = snapshot.specialRound;
   const progress = rounds ? 'Раунд ' + snapshot.roundNumber + ' из ' + rounds
     : wins ? matchLabel(snapshot.rules) : 'Раунд ' + snapshot.roundNumber;
-  const status = waiting ? 'Вход со следующего раунда' : countdown
-    ? 'До итога ' + Math.max(1, Math.ceil(snapshot.roundEndTimer)) + ' с'
+  const status = waiting ? 'Вход со следующего раунда'
+    : countdown ? 'До итога ' + Math.max(1, Math.ceil(snapshot.roundEndTimer)) + ' с'
+    : special ? `★ ${special.name} • ${progress}`
     : progress;
   if (label.textContent !== status) label.textContent = status;
-  label.classList.toggle('hidden', skinSettings.original && !waiting);
+  label.classList.toggle('hidden', skinSettings.original && !waiting && !special);
   label.classList.toggle('final', countdown);
+  label.classList.toggle('special', !countdown && !waiting && !!special);
   for (const t of snapshot.tanks) {
     if (playerId && t.id !== playerId) continue;
     if (t.alive && t.canFire && readiness.get(t.id) === false && skinSettings.chime && !skinSettings.original) {
@@ -679,7 +836,15 @@ function updateMatchHud(snapshot, playerId) {
     const detonate = t.alive && t.hasActiveFrag;
     btnMobileFire.classList.toggle('detonate', detonate);
     btnMobileFire.classList.toggle('waiting', !t.canFire && !skinSettings.original);
-    const caption = detonate ? 'ВЗРЫВ!' : 'ОГОНЬ';
+    let caption = 'ОГОНЬ';
+    if (t.alive && t.emp) caption = 'ЭМИ!';
+    else if (detonate) caption = 'ВЗРЫВ!';
+    else if (t.alive && t.weapon !== 'normal' && WEAPON_META[t.weapon]) {
+      const short = WEAPON_META[t.weapon].short;
+      caption = (t.weapon === 'mine' || t.weapon === 'golden') && t.weaponAmmo > 0
+        ? `${short} ×${t.weaponAmmo}`
+        : short;
+    }
     if (mobileFireLabel.textContent !== caption) mobileFireLabel.textContent = caption;
   }
 }

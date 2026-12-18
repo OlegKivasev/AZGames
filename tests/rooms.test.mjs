@@ -120,4 +120,33 @@ test('room rules, final result and unanimous rematch over WebSocket', { timeout:
   assert.equal(restarted.snapshot.matchOver, false);
   assert.equal(restarted.snapshot.roundNumber, 1);
   assert.equal(restarted.snapshot.rules.rounds, 5);
+
+  // Verify Arcade mode & weapon selection sync over WebSocket
+  host.send('leave_room');
+  await host.read('left_room');
+  guest.send('leave_room');
+  await guest.read('left_room');
+  host.send('create_room');
+  const arcadeJoin = await host.read('room_joined', m => m.room.state === 'lobby' && m.room.players.length === 1 && m.code !== quick.room.code && m.code !== last.room.code);
+  guest.send('join_room', { code: arcadeJoin.code });
+  await guest.read('room_joined', m => m.code === arcadeJoin.code);
+  host.send('set_rules', {
+    rules: {
+      mode: 'arcade',
+      rounds: 5,
+      difficulty: 'normal',
+      weapons: ['shield', 'mine', 'wallbreaker', 'teleport'],
+      startBonus: true,
+      destructibleWalls: true,
+      specialRounds: true,
+    },
+  });
+  const arcadeRoomUpdate = await guest.read('room_update', m => m.room.code === arcadeJoin.code && m.room.rules.mode === 'arcade');
+  assert.deepEqual(arcadeRoomUpdate.room.rules.weapons, ['shield', 'mine', 'wallbreaker', 'teleport']);
+  host.send('start_game');
+  await host.read('game_started', m => m.room.code === arcadeJoin.code);
+  const arcadeStart = await guest.read('game_started', m => m.room.code === arcadeJoin.code);
+  assert.equal(arcadeStart.snapshot.rules.mode, 'arcade');
+  assert.equal(arcadeStart.snapshot.powerups.length, 1, 'arcade room spawns starting bonus');
+  assert.ok(arcadeStart.maze.segments.some(s => s.destructible), 'arcade room generates destructible walls');
 });

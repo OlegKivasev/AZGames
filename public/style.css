@@ -974,7 +974,107 @@ input[type="text"]:focus {
   font-weight: 700;
 }
 #match-status.final { background: #ffdb45; }
+#match-status.special { background: #1e222b; color: #ffca28; border: 1.5px solid #ffca28; }
 #btn-mobile-fire.waiting { opacity: .48; }
+
+/* Arcade mode configuration & weapon picker */
+.arcade-box {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 11px;
+  border-radius: 11px;
+  background: #f6f7f9;
+  border: 1.5px solid #d5d9df;
+}
+.arcade-toggles {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.arcade-toggles label {
+  justify-content: flex-start;
+  font-size: 13.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.arcade-toggles input[type="checkbox"] {
+  width: 17px;
+  height: 17px;
+  accent-color: #222;
+  margin: 0;
+  flex-shrink: 0;
+}
+.weapon-picker-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.weapon-picker-title {
+  font-size: 12px;
+  font-weight: 800;
+  color: #444;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+}
+.weapon-presets {
+  display: flex;
+  gap: 4px;
+}
+.weapon-preset-btn {
+  appearance: none;
+  border: 1px solid #bbb;
+  background: #fff;
+  color: #333;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 3px 7px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.weapon-preset-btn:active { background: #e8e8e8; }
+.weapon-preset-btn:disabled { opacity: 0.45; cursor: default; }
+.weapon-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.weapon-chip {
+  appearance: none;
+  border: 1.5px solid #ccc;
+  background: #fff;
+  color: #666;
+  font-size: 11.5px;
+  font-weight: 700;
+  padding: 4px 8px;
+  border-radius: 999px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+.weapon-chip .w-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--wcolor, #666);
+  opacity: 0.35;
+}
+.weapon-chip.active {
+  background: #222;
+  border-color: #111;
+  color: #fff;
+}
+.weapon-chip.active .w-dot {
+  opacity: 1;
+}
+.weapon-chip:disabled {
+  cursor: default;
+  opacity: 0.72;
+}
 @media (max-width: 640px) {
   .title-local-row { gap: 8px; flex-wrap: nowrap; }
   .title-local-row .az-btn { padding: 4px; gap: 4px; }

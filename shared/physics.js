@@ -244,6 +244,9 @@ export function stepBulletWithBounce(bullet, maze, dt) {
   let bounced = false;
   let bounceX = bullet.x;
   let bounceY = bullet.y;
+  let hitSeg = null;
+  let hitX = bullet.x;
+  let hitY = bullet.y;
 
   for (let s = 0; s < steps; s++) {
     bullet.x += bullet.vx * subDt;
@@ -253,6 +256,9 @@ export function stepBulletWithBounce(bullet, maze, dt) {
     let bestPen = 0;
     let bestNx = 0;
     let bestNy = 0;
+    let bestSeg = null;
+    let bestCx = bullet.x;
+    let bestCy = bullet.y;
 
     for (const seg of maze.segments) {
       const pad = minDist + 2;
@@ -270,6 +276,9 @@ export function stepBulletWithBounce(bullet, maze, dt) {
         const pen = minDist - dist;
         if (pen > bestPen) {
           bestPen = pen;
+          bestSeg = seg;
+          bestCx = res.cx;
+          bestCy = res.cy;
           if (dist > 1e-6) {
             bestNx = (bullet.x - res.cx) / dist;
             bestNy = (bullet.y - res.cy) / dist;
@@ -293,6 +302,11 @@ export function stepBulletWithBounce(bullet, maze, dt) {
       if (dot < 0) {
         bullet.vx -= 2 * dot * bestNx;
         bullet.vy -= 2 * dot * bestNy;
+        if (!bounced) {
+          hitSeg = bestSeg;
+          hitX = bestCx;
+          hitY = bestCy;
+        }
         bounced = true;
         bounceX = bullet.x;
         bounceY = bullet.y;
@@ -306,7 +320,7 @@ export function stepBulletWithBounce(bullet, maze, dt) {
     if (bullet.y > maze.height - minDist) { bullet.y = maze.height - minDist; if (bullet.vy > 0) { bullet.vy = -bullet.vy; bounced = true; } }
   }
 
-  return { bounced, bounceX, bounceY };
+  return { bounced, bounceX, bounceY, hitSeg, hitX, hitY };
 }
 
 /**
