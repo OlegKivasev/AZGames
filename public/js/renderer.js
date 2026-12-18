@@ -838,18 +838,7 @@ export class AZRenderer {
     const tankWid = maze.cellSize * TANK_WIDTH_RATIO;
     for (const tank of snapshot.tanks) {
       if (!tank.alive) continue;
-      const isMe = opts.localPlayerId && tank.id === opts.localPlayerId;
-      this._drawTopDownTank(ctx, tank, tankLen, tankWid, isMe);
-      if (!this.original && (!opts.localPlayerId || isMe)) {
-        const radius = Math.max(3.2 / scale, tankWid * 0.16);
-        ctx.beginPath();
-        ctx.arc(tank.x + tankLen * 0.52, tank.y - tankLen * 0.52, radius, 0, Math.PI * 2);
-        ctx.fillStyle = tank.canFire ? PLAYER_COLORS[tank.colorIdx].main : '#fff';
-        ctx.fill();
-        ctx.strokeStyle = '#222';
-        ctx.lineWidth = 1.4 / scale;
-        ctx.stroke();
-      }
+      this._drawTopDownTank(ctx, tank, tankLen, tankWid);
     }
 
     // Bullets (normal, gatling, frag_bomb, shrapnel triangles)
@@ -1394,25 +1383,13 @@ export class AZRenderer {
     ctx.restore();
   }
 
-  _drawTopDownTank(ctx, tank, len, wid, isMe) {
+  _drawTopDownTank(ctx, tank, len, wid) {
     const pc = PLAYER_COLORS[tank.colorIdx % PLAYER_COLORS.length];
     const hl = len * 0.5;
     const hw = wid * 0.5;
 
     ctx.save();
     ctx.translate(tank.x, tank.y);
-
-    // Subtle indicator ring for your own tank in online mode
-    if (isMe) {
-      ctx.save();
-      ctx.strokeStyle = pc.main;
-      ctx.globalAlpha = 0.28;
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.arc(0, 0, hl * 1.48, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.restore();
-    }
 
     ctx.rotate(tank.angle);
 

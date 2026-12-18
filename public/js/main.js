@@ -1,5 +1,5 @@
 import { AZGameEngine } from '/shared/engine.js';
-import { DT, PLAYER_COLORS, WIN_LIMITS } from '/shared/constants.js';
+import { DT, PLAYER_COLORS, MATCH_LIMITS } from '/shared/constants.js';
 import { SoundEngine } from './audio.js';
 import { AZRenderer } from './renderer.js';
 import { InputManager } from './controls.js';
@@ -411,7 +411,7 @@ function renderRoomsList(rooms) {
 
     const metaEl = document.createElement('div');
     metaEl.className = 'room-item-meta';
-    metaEl.textContent = `${r.playersCount}/${r.maxPlayers} игроков • ${r.state === 'playing' ? 'Идёт бой' : 'В лобби'} • ${r.wins ? 'До ' + r.wins : 'Без лимита'}`;
+    metaEl.textContent = `${r.playersCount}/${r.maxPlayers} игроков • ${r.state === 'playing' ? 'Идёт бой' : 'В лобби'} • ${matchLabel(r.rules)}`;
 
     info.appendChild(codeEl);
     info.appendChild(metaEl);
@@ -465,9 +465,9 @@ function renderRoomScreen() {
   }
 
   const isHost = currentRoom.hostId === myPlayerId;
-  roomRules.wins.value = String(currentRoom.rules.wins);
+  roomRules.limit.value = limitKey(currentRoom.rules);
   roomRules.difficulty.value = currentRoom.rules.difficulty;
-  roomRules.wins.disabled = roomRules.difficulty.disabled = !isHost;
+  roomRules.limit.disabled = roomRules.difficulty.disabled = !isHost;
   hostControls.classList.toggle('hidden', !isHost);
   guestWaitMsg.classList.toggle('hidden', isHost);
 
@@ -535,14 +535,31 @@ function addSelect(parent, id, label, options, value) {
   return select;
 }
 
+function matchLabel({ rounds, wins }) {
+  if (rounds) return rounds + ' раундов';
+  return wins ? 'До ' + wins + ' побед' : 'Без лимита';
+}
+
+function limitKey({ rounds, wins }) {
+  return rounds ? String(rounds) : 'wins-' + wins;
+}
+
 function ruleControls(prefix) {
   const target = prefix + '-rules';
-  const wins = addSelect(target, prefix + '-wins', 'Побед для выигрыша',
-    WIN_LIMITS.map(n => [n, n ? String(n) : 'Без лимита']), 5);
+  const formats = [
+    ...MATCH_LIMITS.map(rounds => ({ rounds })),
+    ...MATCH_LIMITS.map(wins => ({ wins })),
+    { wins: 0 },
+  ];
+  const limit = addSelect(target, prefix + '-limit', 'Формат матча',
+    formats.map(format => [limitKey(format), matchLabel(format)]), 5);
   const difficulty = addSelect(target, prefix + '-difficulty', 'Сложность ботов', Object.entries(levels), 'normal');
   return {
-    wins, difficulty,
-    read: () => ({ wins: Number(wins.value), difficulty: difficulty.value }),
+    limit, difficulty,
+    read: () => ({
+      ...formats.find(format => limitKey(format) === limit.value),
+      difficulty: difficulty.value,
+    }),
   };
 }
 
@@ -562,7 +579,6 @@ function openSetup(count) {
   $('setup-info').textContent = solo
     ? (inputManager.isTouchDevice ? 'Ведите пальцем для движения. Огонь справа.' : 'WASD или стрелки — движение. Пробел или ЛКМ — огонь.')
     : 'В первом раунде подтвердите готовность клавишами огня каждого игрока.';
-  if (!skinSettings.original) $('setup-info').textContent += '\nТочка у танка закрашена, когда можно стрелять.';
   setScreen('setup');
 }
 
@@ -589,8 +605,9 @@ function showResults(snapshot, online) {
   setScreen(online ? 'online_results' : 'local_results');
   const players = [...snapshot.players].sort((a,b) => b.score - a.score || b.kills - a.kills);
   const winner = players.find(p => p.id === snapshot.winnerId);
-  $('winner-name').textContent = winner.name;
-  $('winner-name').style.color = PLAYER_COLORS[winner.colorIdx].dark;
+  $('winner-mark').textContent = winner ? 'Победитель' : 'Итоги матча';
+  $('winner-name').textContent = winner ? winner.name : 'Ничья';
+  $('winner-name').style.color = winner ? PLAYER_COLORS[winner.colorIdx].dark : '';
   $('match-info').textContent = 'Раундов — ' + snapshot.roundNumber + '   /   Ничьих — ' + snapshot.ties;
   const medals = $('match-medals');
   medals.replaceChildren();
@@ -606,6 +623,7 @@ function showResults(snapshot, online) {
   body.replaceChildren();
   for (const player of players) {
     const row = body.insertRow();
+    row.classList.toggle('leader', player.score === players[0].score);
     row.style.setProperty('--tank', PLAYER_COLORS[player.colorIdx].main);
     for (const value of [player.name, player.score, player.kills, player.selfKills, player.bestBounce]) {
       row.insertCell().textContent = value;
@@ -642,10 +660,12 @@ function updateMatchHud(snapshot, playerId) {
   const label = $('match-status');
   const waiting = playerId && !snapshot.tanks.some(t => t.id === playerId);
   const countdown = snapshot.roundEndTimer !== null;
-  const limit = snapshot.rules.wins ? 'До ' + snapshot.rules.wins : 'Без лимита';
+  const { rounds, wins } = snapshot.rules;
+  const progress = rounds ? 'Раунд ' + snapshot.roundNumber + ' из ' + rounds
+    : wins ? matchLabel(snapshot.rules) : 'Раунд ' + snapshot.roundNumber;
   const status = waiting ? 'Вход со следующего раунда' : countdown
     ? 'До итога ' + Math.max(1, Math.ceil(snapshot.roundEndTimer)) + ' с'
-    : 'Раунд ' + snapshot.roundNumber + ' / ' + limit;
+    : progress;
   if (label.textContent !== status) label.textContent = status;
   label.classList.toggle('hidden', skinSettings.original && !waiting);
   label.classList.toggle('final', countdown);
@@ -855,7 +875,7 @@ function frame(now) {
     }
     renderer.handleEvents(localEvents, sound);
     const snapshot = localEngine.getSnapshot();
-    if (snapshot.winnerId !== null) {
+    if (snapshot.matchOver) {
       showResults(snapshot, false);
     } else if (solo) {
       renderSinglePlayer(localEngine.serializeMaze(), snapshot, 'solo');

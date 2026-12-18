@@ -56,6 +56,7 @@ import {
 export class AZGameEngine {
   constructor(options) {
     this.rules = classicRules(options);
+    this.matchOver = false;
     this.winnerId = null;
     this.ties = 0;
     this.botLevel = BOT_LEVELS[this.rules.difficulty];
@@ -184,7 +185,7 @@ export class AZGameEngine {
         botState: {
           repathTimer: 0,
           path: null,
-          wanderAngle: angle,
+          retreat: null,
           shootCooldown: this.botLevel.reaction,
           scanTimer: 0,
           dodge: null,
@@ -227,7 +228,7 @@ export class AZGameEngine {
   }
 
   step(dt = DT) {
-    if (!this.maze || this.winnerId !== null) return;
+    if (!this.maze || this.matchOver) return;
     this.time += dt;
 
     const cs = this.maze.cellSize;
@@ -367,7 +368,7 @@ export class AZGameEngine {
   }
 
   _canFire(tank) {
-    if (!tank.alive || this.winnerId !== null) return false;
+    if (!tank.alive || this.matchOver) return false;
     if (tank.activeFragId && this.bullets.some(b => b.id === tank.activeFragId)) return true;
     if (tank.fireCooldown > 0) return false;
     if (tank.weapon === 'missile') return tank.weaponLoaded;
@@ -895,15 +896,19 @@ export class AZGameEngine {
                 colorIdx: winner.colorIdx,
                 score: winner.score,
               });
-              if (this.rules.wins && winner.score >= this.rules.wins) {
-                this.winnerId = winner.id;
-                this.roundEndTimer = null;
-                return;
-              }
             }
           } else {
             this.ties++;
             this.events.push({ type: 'round_tie' });
+          }
+          const { rounds, wins } = this.rules;
+          if ((rounds && this.roundNumber >= rounds) || (wins && this.players.some(p => p.score >= wins))) {
+            const high = Math.max(...this.players.map(p => p.score));
+            const leaders = this.players.filter(p => p.score === high);
+            this.matchOver = true;
+            this.winnerId = leaders.length === 1 ? leaders[0].id : null;
+            this.roundEndTimer = null;
+            return;
           }
           this.startNewRound();
         }
@@ -953,6 +958,37 @@ export class AZGameEngine {
     return best;
   }
 
+  // Commit to an exit until we reach it. Reversing keeps the gun trained
+  // on the opponent down a corridor, while a side exit can break line of sight.
+  _retreatInput(tank, target) {
+    const { cellSize: cs, hWalls, vWalls } = this.maze;
+    const bs = tank.botState;
+    const dist = (p, q) => Math.hypot(p.x - q.x, p.y - q.y);
+    if (!bs.retreat || dist(tank, bs.retreat) < cs * 0.13) {
+      const { r, c } = worldToCell(this.maze, tank.x, tank.y);
+      const exits = [];
+      const add = (row, col) => exits.push({x: (col + 0.5) * cs, y: (row + 0.5) * cs});
+      if (!hWalls[r][c]) add(r - 1, c);
+      if (!hWalls[r + 1][c]) add(r + 1, c);
+      if (!vWalls[r][c]) add(r, c - 1);
+      if (!vWalls[r][c + 1]) add(r, c + 1);
+      const gap = dist(tank, target);
+      bs.retreat = exits.filter(p => dist(p, target) > gap + cs * 0.1)
+        .sort((a, b) => dist(b, target) - dist(a, target))[0];
+      if (!bs.retreat) {
+        // A dead end still leaves some room to back away within this cell.
+        const bearing = Math.atan2(target.y - tank.y, target.x - tank.x);
+        const turn = angleDiff(tank.angle, bearing);
+        return { backward: gap < cs && Math.abs(turn) < 0.5, left: turn < -0.1, right: turn > 0.1 };
+      }
+    }
+    const heading = Math.atan2(bs.retreat.y - tank.y, bs.retreat.x - tank.x);
+    const reverse = Math.abs(angleDiff(tank.angle, heading)) > Math.PI / 2;
+    const diff = angleDiff(tank.angle, reverse ? heading + Math.PI : heading);
+    const move = Math.abs(diff) < 0.35;
+    return { forward: move && !reverse, backward: move && reverse, left: diff < -0.09, right: diff > 0.09 };
+  }
+
   /**
    * Competent Maze Bot AI (navigates BFS paths, collects powerups, fires when aligned)
    */
@@ -984,6 +1020,12 @@ export class AZGameEngine {
 
     const input = { forward: false, backward: false, left: false, right: false, firePressed: false };
     if (!target) return input;
+
+    const canFire = this._canFire(tank);
+    if (canFire && bs.retreat) {
+      bs.retreat = null;
+      bs.repathTimer = 0;
+    }
 
     // Repath toward nearby powerup (if holding normal cannon) or enemy
     if (bs.repathTimer <= 0) {
@@ -1019,6 +1061,7 @@ export class AZGameEngine {
       const end = traceLaserRay(tank.x, tank.y, angle, this.maze, 0, bestDist).at(-1);
       inSight = Math.hypot(end.x - target.x, end.y - target.y) < 1;
     }
+    if (!canFire && (inSight || bs.retreat)) return this._retreatInput(tank, target);
     if (!inSight && bs.path && bs.path.length >= 2) {
       aimX = (bs.path[1].c + 0.5) * cs;
       aimY = (bs.path[1].r + 0.5) * cs;
@@ -1028,18 +1071,12 @@ export class AZGameEngine {
     const diff = angleDiff(tank.angle, desiredAngle);
     if (diff < -0.1) input.left = true;
     else if (diff > 0.1) input.right = true;
-    const missed = tank.weapon === 'normal' && this.bullets.some(
-      b => b.ownerId === tank.id && b.kind === 'normal' && b.age > 0.55
-    );
-    if (missed && inSight && bestDist <= cs * 0.9) {
-      // A clear line for a ray may still clip a corner with a full-width shell.
-      input.backward = true;
-    } else if (Math.abs(diff) < 0.85 && (!inSight || bestDist > cs * 0.9)) {
+    if (Math.abs(diff) < 0.85 && (!inSight || bestDist > cs * 0.9)) {
       input.forward = true;
     }
 
     // Check the shot from the actual muzzle, including level-specific reflections.
-    if (bs.shootCooldown <= 0 && this._canFire(tank)) {
+    if (bs.shootCooldown <= 0 && canFire) {
       const halfLen = cs * TANK_LENGTH_RATIO * 0.5;
       const halfWid = cs * TANK_WIDTH_RATIO * 0.5;
       const mx = tank.x + Math.cos(tank.angle) * (halfLen * 0.92);
@@ -1105,6 +1142,7 @@ export class AZGameEngine {
     return {
       roundNumber: this.roundNumber,
       rules: this.rules,
+      matchOver: this.matchOver,
       winnerId: this.winnerId,
       ties: this.ties,
       roundEndTimer: this.roundEndTimer,

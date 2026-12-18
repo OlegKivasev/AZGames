@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildWallSegments } from '../shared/maze.js';
+import { buildWallSegments, generateMaze } from '../shared/maze.js';
 import { AZGameEngine } from '../shared/engine.js';
 
 function setup(wins = 5, difficulty = 'normal', bot = false) {
@@ -150,5 +150,107 @@ test('a draw ends a streak but preserves the match record', () => {
 
 test('bad rule values cannot change classic match limits', () => {
   const g = setup(-1, '__proto__');
-  assert.deepEqual(g.getSnapshot().rules, {wins:5, difficulty:'normal'});
+  assert.deepEqual(g.getSnapshot().rules, {rounds:5, difficulty:'normal'});
+});
+
+for (const rounds of [5, 10, 15]) {
+  test('fixed match ends after exactly ' + rounds + ' rounds, including a late draw', () => {
+    const g = new AZGameEngine({ rounds });
+    g.setPlayers([{id:'a'}, {id:'b'}]);
+    g.startNewRound();
+    // Even a player who wins every round cannot end a fixed match early.
+    for (let n = 1; n < rounds; n++) {
+      g._killTank('b');
+      advance(g);
+      assert.equal(g.roundNumber, n + 1);
+    }
+    g._killTank('b');
+    advance(g, 150);
+    assert.ok(g.roundEndTimer > 0);
+    g._killTank('a');
+    advance(g, 400);
+    const snap = g.getSnapshot();
+    assert.equal(snap.roundNumber, rounds);
+    assert.equal(snap.matchOver, true);
+    assert.equal(snap.winnerId, 'a');
+    assert.equal(snap.players[0].score, rounds - 1);
+    assert.equal(snap.ties, 1);
+  });
+}
+
+test('ten rounds at 5-5 finish in a draw, ten wins continue to 10-9', () => {
+  for (const rules of [{rounds:10}, {wins:10}]) {
+    const g = new AZGameEngine(rules);
+    g.setPlayers([{id:'a'}, {id:'b'}]);
+    g.startNewRound();
+    for (let n = 0; n < 19; n++) {
+      if (!g.matchOver) g._killTank(n % 2 ? 'b' : 'a');
+      advance(g);
+    }
+    const snap = g.getSnapshot();
+    assert.equal(snap.roundNumber, rules.rounds ? 10 : 19);
+    assert.equal(snap.matchOver, true);
+    assert.equal(snap.winnerId, rules.rounds ? null : 'b');
+    assert.deepEqual(snap.players.map(p => p.score), rules.rounds ? [5,5] : [9,10]);
+    assert.ok(snap.tanks.every(t => !t.canFire));
+  }
+});
+
+test('match winner is determined by total score, not the last round', () => {
+  const g = new AZGameEngine({rounds:5});
+  g.setPlayers([{id:'a'}, {id:'b'}, {id:'c'}]);
+  g.startNewRound();
+  for (const winner of ['c','a','c','c','b']) {
+    for (const p of g.players) if (p.id !== winner) g._killTank(p.id);
+    advance(g);
+  }
+  assert.equal(g.getSnapshot().winnerId, 'c');
+});
+
+function corridorDuel() {
+  const g = new AZGameEngine();
+  g.setPlayers([{id:'a', isBot:true}, {id:'b', isBot:true}]);
+  g.startNewRound();
+  const m = g.maze = generateMaze(7, 4);
+  const cs = m.cellSize;
+  m.vWalls[0].fill(false, 1, 7);
+  m.hWalls[1].fill(true);
+  m.hWalls[1][0] = m.hWalls[1][6] = false;
+  m.segments = buildWallSegments(m.cols, m.rows, cs, m.hWalls, m.vWalls);
+  const [a,b] = g.tanks.values();
+  a.x = cs * 3.1;
+  b.x = cs * 3.9;
+  a.y = b.y = cs / 2;
+  a.angle = 0;
+  b.angle = Math.PI;
+  // Both cannons are occupied by shells travelling in a separate passage.
+  for (const t of [a,b]) {
+    g.bullets.push({id:t.id, ownerId:t.id, kind:'normal', x:cs*3.5, y:cs*3.5,
+      vx:cs, vy:0, radius:cs*.056, age:1, ttl:3, bounces:1});
+  }
+  return {g, m, cs, a, b};
+}
+
+test('two unarmed bots separate without shuttling across the same range threshold', () => {
+  const {g,cs,a,b} = corridorDuel();
+  for (let tick = 0; tick < 60; tick++) {
+    const gap = b.x - a.x;
+    g.step();
+    assert.ok(b.x - a.x >= gap - 0.001, 'reversed back into the opponent');
+  }
+  assert.ok(b.x - a.x > cs * 2);
+  assert.equal(g.bullets.length, 2);
+  g.bullets = [];
+  advance(g, 50);
+  assert.ok(g.drainEvents().some(e => e.type === 'shoot'), 'resume firing when ready');
+});
+
+test('bot uses an open side exit if it cannot reverse in a corridor', () => {
+  const {g,m,cs,a,b} = corridorDuel();
+  a.x = 0.28 * cs;
+  b.x = 1.05 * cs;
+  b.isBot = false;
+  m.blocked[1][0] = false;
+  advance(g, 75);
+  assert.ok(a.y > cs, 'failed to retreat through the side passage');
 });

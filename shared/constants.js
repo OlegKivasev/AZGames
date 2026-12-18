@@ -1,8 +1,8 @@
 // Shared constants for AZ (version 2.1) tank maze game
 
-export const VERSION = '2.2';
+export const VERSION = '2.2.1';
 
-export const WIN_LIMITS = [5, 10, 15, 0];
+export const MATCH_LIMITS = [5, 10, 15];
 export const BOT_LEVELS = {
   easy:   { reaction: 0.9, scan: 0.16, horizon: 0.32, bounces: 0, aimPad: 10 },
   normal: { reaction: 0.6, scan: 0.10, horizon: 0.46, bounces: 1, aimPad: 6 },
@@ -10,9 +10,11 @@ export const BOT_LEVELS = {
 };
 
 export function classicRules(options = {}) {
-  const wins = WIN_LIMITS.includes(options?.wins) ? options.wins : 5;
   const difficulty = Object.keys(BOT_LEVELS).includes(options?.difficulty) ? options.difficulty : 'normal';
-  return { wins, difficulty };
+  // A fixed series counts draws. A win target counts only one player's victories.
+  if (MATCH_LIMITS.includes(options?.rounds)) return { rounds: options.rounds, difficulty };
+  if (options?.wins === 0 || MATCH_LIMITS.includes(options?.wins)) return { wins: options.wins, difficulty };
+  return { rounds: 5, difficulty };
 }
 
 export const TICK_RATE = 60;

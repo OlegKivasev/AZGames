@@ -31,7 +31,7 @@ test('room rules, final result and unanimous rematch over WebSocket', { timeout:
   host.send('create_room');
   const join = await host.read('room_joined');
   const { code, playerId } = join;
-  assert.equal(join.room.rules.wins, 5);
+  assert.equal(join.room.rules.rounds, 5);
   guest.send('join_room', { code });
   const other = await guest.read('room_joined');
   host.send('set_rules', { rules: { wins: 10, difficulty: 'hard' } });
@@ -95,6 +95,7 @@ test('room rules, final result and unanimous rematch over WebSocket', { timeout:
   guest.send('quick_play');
   await guest.read('room_joined');
   const finalRound = rooms.get(last.room.code).engine;
+  finalRound.roundNumber = 5;
   finalRound.players[0].score = 4;
   finalRound._killTank(finalRound.players[1].id);
   finalRound.roundEndTimer = 0.001;
@@ -104,4 +105,19 @@ test('room rules, final result and unanimous rematch over WebSocket', { timeout:
   const replay = await guest.read('game_started');
   assert.equal(replay.snapshot.players.length, 2);
   assert.ok(replay.snapshot.players.every(p => !p.isBot));
+  const game = rooms.get(last.room.code).engine;
+  game.roundNumber = 5;
+  game.players[0].score = game.players[1].score = 2;
+  for (const p of game.players) game._killTank(p.id);
+  game.roundEndTimer = 0.001;
+  const draw = await guest.read('match_over');
+  assert.equal(draw.snapshot.matchOver, true);
+  assert.equal(draw.snapshot.winnerId, null);
+  assert.equal(draw.snapshot.roundNumber, 5);
+  host.send('rematch');
+  guest.send('rematch');
+  const restarted = await guest.read('game_started');
+  assert.equal(restarted.snapshot.matchOver, false);
+  assert.equal(restarted.snapshot.roundNumber, 1);
+  assert.equal(restarted.snapshot.rules.rounds, 5);
 });

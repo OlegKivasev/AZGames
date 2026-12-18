@@ -278,7 +278,7 @@ class Room {
       if (!stepped) return;
 
       const events = this.engine.drainEvents();
-      if (this.engine.winnerId !== null) {
+      if (this.engine.matchOver) {
         this.stop();
         this.state = 'finished';
         this.broadcast({ type: 'match_over', room: this.serializeLobby(), snapshot: this.engine.getSnapshot(), events });
@@ -340,7 +340,7 @@ class Room {
     return {
       code: this.code,
       state: this.state,
-      wins: this.rules.wins,
+      rules: this.rules,
       playersCount: this.members.size,
       maxPlayers: MAX_ROOM_PLAYERS,
       hostName: host ? host.name : 'Комната',

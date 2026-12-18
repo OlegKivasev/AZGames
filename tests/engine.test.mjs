@@ -16,7 +16,8 @@ for (let i = 0; i < 20; i++) {
 console.log('✓ 20 random mazes verified 100% connected');
 
 // 2. Test engine round, 1-bullet cap, all 4 weapons, touch input, tie & scoring
-const engine = new AZGameEngine();
+// Legacy round-transition checks intentionally continue past round five.
+const engine = new AZGameEngine({ wins: 0 });
 engine.setPlayers([
   { id: 'p1', name: 'Red', colorIdx: 0 },
   { id: 'p2', name: 'Green', colorIdx: 1 },
